@@ -12,8 +12,8 @@
 .office .desk:focus-visible .tag-bg, .office .desk.selected .tag-bg{stroke:#CFAE69; stroke-width:1.6}
 .office .desk.selected .avatar ellipse:first-child{fill:rgba(207,174,105,.35)}
 
-.office .st-beschikbaar .tag-dot{fill:#5BD39A}
-.office .st-afgerond .tag-dot{fill:#5BD39A}
+.office .st-beschikbaar .tag-dot{fill:#A9C3D6}
+.office .st-afgerond .tag-dot{fill:#A9C3D6}
 .office .st-in_wachtrij .tag-dot{fill:#7FA7F5}
 .office .st-bezig .tag-dot{fill:#CFAE69}
 .office .st-wacht_op_goedkeuring .tag-dot{fill:#EAD39C}
@@ -33,3 +33,11 @@
   .office .st-bezig .screen, .office .st-bezig .avatar-body{animation:none}
   .office .st-bezig .screen{fill-opacity:.4}
 }
+
+/* 3D-kantoor (assets/office/office3d.js) */
+.office3d{position:relative; height:clamp(440px, 64vh, 660px); background:#070708; overflow:hidden}
+.office3d canvas{display:block; touch-action:none; cursor:grab}
+.office3d canvas:active{cursor:grabbing}
+.o3-load{padding:24px}
+.o3-hint{font-size:.78rem; margin:8px 6px 2px}
+@media (max-width: 700px){ .office3d{height:72vh} }

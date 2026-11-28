@@ -7,7 +7,7 @@ const OX = 470, OY = 70;
 
 export const ZONES = {
   acquisitie:   { label: "Acquisitie",   x: 0, y: 0, w: 5, h: 4, tint: "#5B8DEF" },
-  analyse:      { label: "Analyse",      x: 6, y: 0, w: 5, h: 4, tint: "#3FB6A8" },
+  analyse:      { label: "Analyse",      x: 6, y: 0, w: 5, h: 4, tint: "#9DAED0" },
   sales:        { label: "Sales",        x: 0, y: 5, w: 5, h: 4, tint: "#CFAE69" },
   content:      { label: "Content",      x: 6, y: 5, w: 5, h: 4, tint: "#C98A5E" },
   ontwikkeling: { label: "Ontwikkeling", x: 3, y: 10, w: 5, h: 3, tint: "#8B7FE0" },
@@ -23,7 +23,7 @@ export const DESKS = {
   content:  { zone: "content", x: 9.4, y: 7.6 },
   builder:  { zone: "ontwikkeling", x: 5.2, y: 11.2 },
 };
-export const AGENT_COLOR = { scout: "#5B8DEF", auditor: "#3FB6A8", insights: "#56C2D6", sales: "#CFAE69", care: "#E3B873", rank: "#C98A5E", content: "#D9A07A", builder: "#8B7FE0" };
+export const AGENT_COLOR = { scout: "#7F9CC4", auditor: "#9DAED0", insights: "#A9C3D6", sales: "#CFAE69", care: "#E3B873", rank: "#C98A5E", content: "#D9A07A", builder: "#8B7FE0" };
 
 export const iso = (x, y, z = 0) => [OX + (x - y) * COS * S, OY + (x + y) * SIN * S - z];
 const pts = (arr) => arr.map(p => p.join(",")).join(" ");
@@ -76,8 +76,8 @@ function zone(g, key, z) {
   // Plant in de hoek, voor de sfeer (geen data)
   const [px, py] = iso(z.x + z.w - 0.35, z.y + 0.35);
   el("ellipse", { cx: px, cy: py - 2, rx: 7, ry: 3.5, fill: "#2A2F36" }, g);
-  el("circle", { cx: px, cy: py - 14, r: 9, fill: "#2F5D4A" }, g);
-  el("circle", { cx: px + 5, cy: py - 19, r: 6, fill: "#3A7059" }, g);
+  el("circle", { cx: px, cy: py - 14, r: 9, fill: "#5A4630" }, g);
+  el("circle", { cx: px + 5, cy: py - 19, r: 6, fill: "#8A6A45" }, g);
 }
 
 function desk(g, key, d, agent) {

@@ -78,6 +78,13 @@ export function connection(key) {
       return { connected: true, missing: [], note: "Controleert elke maandag de vindbaarheid van strakwerkk.nl en de live klantsites (titel, omschrijving, sitemap, robots.txt, werkende pagina's)." };
     case "builder":
       return { connected: true, partial: true, missing: [], note: "Maakt na de intake de bouwbriefing met checklist en doet de technische oplevercontrole. Bouwt zelf geen code: dat doe jij met Claude Code." };
+    // Deze rollen draaien als vaste stappen in de verkoopstroom (geen eigen wachtrijtaak).
+    case "conversie":
+      return { connected: true, missing: [], note: "Maakt elke maandag voorstellen voor conversie en vindbaarheid uit echte bezoekersdata (met steekproefgrootte). Wijzigingen aan de site keur jij goed." };
+    case "project":
+      return { connected: true, missing: [], note: "Maakt bij akkoord het project, stuurt de intake-link en herinneringen, en zet na een complete intake de bouwbriefing klaar (met Builder)." };
+    case "vertrouwen":
+      return { connected: true, missing: [], note: "Legt alleen echte bewijzen vast met bron en toegestaan gebruik, zet na oplevering een reviewverzoek als concept klaar (nooit met beloning) en beheert verwijslinks." };
     case "teamleider": case "groei":
       return { connected: true, partial: !llm, missing: [], note: "Ochtendoverleg en acties uit gewone code; hooguit één AI-samenvatting met bevestigd tegoed." };
     default:
