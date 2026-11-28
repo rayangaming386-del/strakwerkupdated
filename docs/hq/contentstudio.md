@@ -192,6 +192,9 @@ StrakWerk is altijd de afzender. Een opgeleverd klantproject is optioneel portfo
   - Wat kost een website laten maken?
   - Je websiteprijs in één minuut
   - Welk websitepakket past bij jou?
+  - **Verhaal met plottwist** (`verhaal`, de hoofdmoot: twee van de drie merkvideo's). Korte, verzonnen sketches met typetjes (de neef die "ook wel websites maakt", de eerste date, 23:47, de verdwenen klant, het sollicitatiegesprek, mama doet de marketing, het offertecircus, het visitekaartje) in `api/_lib/content/stories.js`. Opbouw: haak → chat die bericht voor bericht verschijnt (scènetype `chat`, met "typt…") → plottwist (scènetype `twist`) → echte prijzen of configurator → oproep. Elke dag een andere combinatie; met AI-tegoed schrijft Claude (beste model) er telkens één gloednieuwe sketch bij, die door dezelfde harde controle gaat (geen reviews, cijfers, resultaten, "echte klant" of andere prijzen). Een sketch is nooit een klantverhaal.
+
+  Elke dag een video: Kantoor › weeklimiet 7 en alle dagen aanvinken.
 
   Elk onderwerp heeft drie hoeken. Het materiaal is eigen: de schermopname van de echte configurator en schermafbeeldingen van pakketten en offerte (`brand/`, opnieuw opnemen met `npm run brand-assets`). De prijzen komen uit `CONFIG.bases`.
 - **Taakverdeling:** AI schrijft alleen de teksten (onderwerpen, scripts, captions), binnen het centrale AI-budget. Gewone code doet:

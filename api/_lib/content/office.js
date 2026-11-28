@@ -94,9 +94,13 @@ export async function officeTick(now = new Date()) {
   return { made };
 }
 
-async function nextTopic() {
+// Verhaal-sketches zijn het hoofdgerecht: twee van de drie merkvideo's zijn een sketch, de derde
+// wisselt tussen prijs, configurator en pakketten (minst recent gebruikt eerst).
+export async function nextTopic() {
+  const last2 = (await q("select topic_key from hq.content_pieces where project_id is null and topic_key is not null order by created_at desc limit 2")).rows.map(r => r.topic_key);
+  if (BRAND_TOPICS.verhaal && !(last2.length === 2 && last2.every(k => k === "verhaal"))) return "verhaal";
   const used = (await q("select topic_key, max(created_at) as last from hq.content_pieces where project_id is null and topic_key is not null group by 1")).rows;
-  return Object.keys(BRAND_TOPICS).sort((a, b) => (+new Date(used.find(u => u.topic_key === a)?.last || 0)) - (+new Date(used.find(u => u.topic_key === b)?.last || 0)))[0];
+  return Object.keys(BRAND_TOPICS).filter(k => k !== "verhaal").sort((a, b) => (+new Date(used.find(u => u.topic_key === a)?.last || 0)) - (+new Date(used.find(u => u.topic_key === b)?.last || 0)))[0];
 }
 
 /**

@@ -35,17 +35,32 @@ function run(cmd, args, { signal, timeoutMs = 300_000 } = {}) {
   });
 }
 
+/** Tijd per beeld van een gesprek (beeld k toont k berichten); samen precies de scèneduur. */
+export function chatDurations(messages, total) {
+  const n = messages.length;
+  if (n <= 1) return [total];
+  const w = messages.map(m => 0.6 + String(m.text).length / 28); // ongeveer leessnelheid
+  const minLast = Math.max(1.2, w[n - 1]);
+  const raw = w.slice(0, -1);
+  const room = Math.max(0.6 * (n - 1), total - minLast);
+  const scale = Math.min(1, room / raw.reduce((s, x) => s + x, 0));
+  const out = raw.map(x => Math.max(0.6, Math.round(x * scale * 100) / 100));
+  out.push(Math.round((total - out.reduce((s, x) => s + x, 0)) * 100) / 100);
+  return out;
+}
+
 /** Controleert het script vóór het renderen; geeft begrijpelijke fouten. */
 export function validateScript(script) {
   const s = script?.scenes;
   if (!Array.isArray(s) || s.length < 3 || s.length > 9) throw new RenderError("Een video heeft 3 tot 9 scènes nodig.");
   let total = 0;
   for (const [i, sc] of s.entries()) {
-    if (!["hook", "shot", "phone", "cta", "screen", "prices"].includes(sc.type)) throw new RenderError(`Scène ${i + 1}: onbekend type.`);
+    if (!["hook", "shot", "phone", "cta", "screen", "prices", "chat", "twist"].includes(sc.type)) throw new RenderError(`Scène ${i + 1}: onbekend type.`);
+    if (sc.type === "chat" && (!Array.isArray(sc.messages) || !sc.messages.length || sc.messages.length > 6 || sc.messages.some(m => !m?.text || String(m.text).length > 110))) throw new RenderError(`Scène ${i + 1}: een gesprek heeft 1 tot 6 berichten van hooguit 110 tekens.`);
     if (!sc.text || String(sc.text).length > 140) throw new RenderError(`Scène ${i + 1}: tekst ontbreekt of is langer dan 140 tekens.`);
     if (["shot", "phone", "screen"].includes(sc.type) && !sc.asset) throw new RenderError(`Scène ${i + 1}: beeld ontbreekt.`);
     if (sc.type === "prices" && !(sc.items || []).length) throw new RenderError(`Scène ${i + 1}: prijzen ontbreken.`);
-    const sec = Number(sc.seconds), max = sc.type === "screen" ? 8 : 6;
+    const sec = Number(sc.seconds), max = sc.type === "screen" || sc.type === "chat" ? 8 : 6;
     if (!(sec >= 1.5 && sec <= max)) throw new RenderError(`Scène ${i + 1}: duur moet tussen 1,5 en ${max} seconden liggen.`);
     total += sec;
   }
@@ -111,30 +126,50 @@ export async function renderVideo({ script, root, resolveAsset, outDir, signal, 
       return hole;
     };
     const holes = [];
+    var chatSteps = {};
     for (const [i, sc] of script.scenes.entries()) {
       if (signal?.aborted) throw new RenderError("Afgebroken.", { retryable: true });
       const f = path.join(outDir, `scene-${i}.png`);
       holes[i] = await draw(sc, f);
       frames.push(f);
+      // Gesprek: één beeld per bericht (verschijnen na elkaar); het laatste is het volledige gesprek.
+      if (sc.type === "chat") {
+        const steps = [];
+        for (let k = 1; k < sc.messages.length; k++) { const g = path.join(outDir, `scene-${i}-${k}.png`); await draw({ ...sc, upto: k }, g); steps.push(g); }
+        chatSteps[i] = [...steps, f];
+      }
     }
     // Cover: de openingsscène, met de projectnaam als ondertitel als die er is.
     const coverScene = { ...script.scenes[0], footer: script.cover_footer || script.scenes[0].footer };
     await page.setViewportSize({ width: W, height: H });
     await draw(coverScene, path.join(outDir, "cover.jpg"), { cover: true });
     script.__holes = holes;
+    script.__chat = chatSteps;
   } finally {
     await browser.close().catch(() => {});
   }
   const holes = script.__holes; delete script.__holes;
+  const chat = script.__chat || {}; delete script.__chat;
 
   await onStep("Video monteren (ffmpeg)");
   const args = ["-y", "-hide_banner", "-loglevel", "error"];
   const lens = script.scenes.map(s => Number(s.seconds));
   // Scènes met een schermopname: achtergrondbeeld als lus (-loop 1) en de video erover.
-  frames.forEach((f, i) => { if (script.scenes[i].type === "screen") args.push("-loop", "1", "-t", String(lens[i]), "-i", f); else args.push("-i", f); });
-  const videoInputs = {};
+  // Gesprekken: elk bericht verschijnt na elkaar; leestijd naar lengte van het bericht.
+  const chatTimes = {};
+  script.scenes.forEach((sc, i) => { if (sc.type === "chat") chatTimes[i] = chatDurations(sc.messages, lens[i]); });
+  frames.forEach((f, i) => {
+    if (script.scenes[i].type === "screen") args.push("-loop", "1", "-t", String(lens[i]), "-i", f);
+    else if (chatTimes[i]) args.push("-loop", "1", "-t", String(chatTimes[i].at(-1)), "-i", f);
+    else args.push("-i", f);
+  });
+  const videoInputs = {}, chatInputs = {};
   let nextIdx = frames.length;
   script.scenes.forEach((sc, i) => { if (sc.type === "screen") { videoInputs[i] = nextIdx++; args.push("-i", assets[sc.asset].file); } });
+  script.scenes.forEach((sc, i) => {
+    if (!chatTimes[i]) return;
+    chatInputs[i] = (chat[i] || []).slice(0, -1).map((g, k) => { args.push("-loop", "1", "-t", String(chatTimes[i][k]), "-i", g); return nextIdx++; });
+  });
   const audioIdx = nextIdx;
   args.push("-f", "lavfi", "-t", String(duration), "-i", "anullsrc=r=48000:cl=stereo");
   const parts = [];
@@ -149,6 +184,12 @@ export async function renderVideo({ script, root, resolveAsset, outDir, signal, 
       parts.push(`[${i}:v]scale=${W}:${H}:flags=lanczos,fps=${FPS},setsar=1[bg${i}]`);
       parts.push(`[bg${i}][sv${i}]overlay=${h.x}:${h.y}:shortest=1,trim=duration=${len},setpts=PTS-STARTPTS,format=yuv420p[v${i}]`);
       void a;
+      return;
+    }
+    if (chatTimes[i]) {
+      const ins = [...chatInputs[i], i];
+      ins.forEach((idx, k) => parts.push(`[${idx}:v]scale=${W}:${H}:flags=lanczos,fps=${FPS},setsar=1,format=yuv420p[c${i}_${k}]`));
+      parts.push(`${ins.map((_, k) => `[c${i}_${k}]`).join("")}concat=n=${ins.length}:v=1:a=0,fps=${FPS},settb=1/${FPS},trim=duration=${len},setpts=PTS-STARTPTS,format=yuv420p[v${i}]`);
       return;
     }
     // Beelden zijn op 2× getekend (2160×3840): zoompan op hoge resolutie geeft een rustige, schokvrije zoom.

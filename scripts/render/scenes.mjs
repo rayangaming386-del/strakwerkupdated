@@ -47,6 +47,15 @@ h1 .g, p .g{font-style:normal; color:#E2CA97}
 .key{display:inline-flex; align-items:center; gap:22px; border:2px solid #B9975B; padding:26px 36px; font-weight:700; font-size:64px; letter-spacing:-.01em; background:rgba(185,151,91,.08)}
 .key b{font-family:"Geist Mono", monospace; color:#E2CA97; letter-spacing:.06em}
 .wa{display:inline-block; width:58px; height:58px}
+/* Chatgesprek (verhaal-video's): hoekige ballonnen, geen app-logo's of statusbalk */
+.chat{position:absolute; left:80px; right:150px; top:540px; display:flex; flex-direction:column; gap:34px}
+.msg{max-width:86%; padding:30px 38px; font-size:52px; line-height:1.24; border-radius:2px; position:relative}
+.msg .who{display:block; font:600 25px "Geist Mono", monospace; letter-spacing:.14em; text-transform:uppercase; color:#9C958A; margin-bottom:10px}
+.msg.them{align-self:flex-start; background:#1A1A1E; border:2px solid #2E2D33}
+.msg.me{align-self:flex-end; background:rgba(185,151,91,.14); border:2px solid #B9975B}
+.msg.me .who{color:#C9A96E}
+.typing{align-self:flex-start; padding:24px 34px; background:#1A1A1E; border:2px solid #2E2D33; font:600 28px "Geist Mono", monospace; letter-spacing:.14em; color:#9C958A; text-transform:uppercase}
+.twist{display:inline-block; font:800 34px "Geist Mono", monospace; letter-spacing:.32em; color:#070708; background:#E2CA97; padding:16px 26px}
 `;
 
 function shell(inner, { ghost } = {}) {
@@ -60,7 +69,7 @@ ${inner}</body></html>`;
 const fit = (asset, width) => Math.round(width * (asset.height / asset.width));
 
 /**
- * scene: { type: "hook"|"shot"|"phone"|"cta", kicker, text, sub, asset, asset2, keyword, footer }
+ * scene: { type: "hook"|"shot"|"phone"|"cta"|"screen"|"prices"|"chat"|"twist", kicker, text, sub, asset, asset2, keyword, footer, messages, upto }
  * assets: map pad → { src (file-URL of relatief pad), width, height }
  */
 export function sceneHtml(scene, assets, { cover = false } = {}) {
@@ -99,6 +108,24 @@ export function sceneHtml(scene, assets, { cover = false } = {}) {
       return shell(`<div class="txt" style="top:250px">${kicker}
         <h1 style="font-size:${scene.text.length > 40 ? 72 : 84}px; margin-top:26px">${rich(scene.text)}</h1></div>
         <div class="phone" style="width:${pw}px; left:${Math.round((W - pw) / 2)}px; top:600px; border-radius:30px"><div class="in" style="border-radius:8px"><div id="hole" style="width:${pw - 32}px; height:${Math.round((pw - 32) * (a.height / a.width))}px; background:#000"></div></div></div>`);
+    }
+    case "chat": {
+      // Gesprek dat bericht voor bericht verschijnt: upto = aantal zichtbare berichten.
+      const msgs = (scene.messages || []).slice(0, 6);
+      const upto = Math.max(1, Math.min(msgs.length, scene.upto ?? msgs.length));
+      // Zoals in een echte chat: oudere berichten schuiven omhoog weg (veilige zone onderin blijft vrij).
+      const shown = msgs.slice(0, upto).slice(-4);
+      const next = msgs[upto];
+      return shell(`<div class="txt" style="top:250px">${kicker}
+        <h1 style="font-size:${scene.text.length > 32 ? 70 : 84}px; margin-top:26px">${rich(scene.text)}</h1></div>
+        <div class="chat">${shown.map(m => `<div class="msg ${m.from === "me" ? "me" : "them"}">${m.name ? `<span class="who">${esc(m.name)}</span>` : ""}${rich(m.text)}</div>`).join("")}
+        ${next && next.from !== "me" && !cover ? `<div class="typing">${esc(next.name || "")} typt…</div>` : ""}</div>`);
+    }
+    case "twist": {
+      const size = scene.text.length > 44 ? 96 : 112;
+      return shell(`<div class="txt" style="top:${cover ? 520 : 560}px"><span class="twist">${esc(scene.kicker || "Plottwist")}</span>
+        <h1 style="font-size:${size}px; margin-top:52px">${rich(scene.text)}</h1>
+        ${scene.sub ? `<p class="sub" style="margin-top:44px; max-width:820px">${rich(scene.sub)}</p>` : ""}</div>`, { ghost: a?.src });
     }
     case "prices": {
       const items = (scene.items || []).slice(0, 4);

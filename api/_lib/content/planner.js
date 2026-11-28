@@ -4,6 +4,7 @@
 // echte projectinformatie). Met ANTHROPIC_API_KEY mag Claude de teksten schrijven; die gaan
 // door dezelfde harde controle en vallen bij twijfel terug op de sjablonen.
 import { structured, llmConfigured } from "../agents/llm.js";
+import { storyLibrary, pickStories, STORY_SCHEMA, STORY_SYSTEM } from "./stories.js";
 
 export const AUDIENCES = {
   saloneigenaren: { label: "Saloneigenaren", one: "Saloneigenaar", place: "salon", keyword: "SALON", pain: "plan jij nog alles via DM?", tags: ["salon", "beautysalon", "saloneigenaar"] },
@@ -42,7 +43,7 @@ const phoneNl = (wa) => wa && /^31\d{9}$/.test(wa) ? `0${wa.slice(2, 3)} ${wa.sl
 export function contentGuard(text, { allowedPrices = [] } = {}) {
   const problems = [];
   const t = String(text || "");
-  for (const m of t.matchAll(/€\s?(\d+[\d.,]*)/g)) if (!allowedPrices.includes(Number(m[1].replace(/[.,]\d{2}$/, "").replace(/\./g, "")))) problems.push(`prijs €${m[1]} komt niet uit de pakketten`);
+  for (const m of t.matchAll(/€\s?(\d+(?:[.,]\d+)*)/g)) if (!allowedPrices.includes(Number(m[1].replace(/[.,]\d{2}$/, "").replace(/\./g, "")))) problems.push(`prijs €${m[1]} komt niet uit de pakketten`);
   if (/\d+\s?%/.test(t)) problems.push("percentage (resultaatclaim)");
   if (/\b(review|reviews|recensie|sterren|beoordeling|klanten zeggen)\b/i.test(t)) problems.push("verwijst naar reviews");
   if (/\b(omzet|meer klanten|meer boekingen|meer aanvragen|verdubbel|groei van|resultaat:?)\b/i.test(t)) problems.push("belooft een resultaat");
@@ -154,7 +155,7 @@ export function templateAngles(f) {
 export function fixDurations(scenes) {
   const total = () => scenes.reduce((s, x) => s + x.seconds, 0) - 0.5 * (scenes.length - 1);
   let guard = 0;
-  const max = (s) => s.type === "screen" ? 8 : 5.5;
+  const max = (s) => s.type === "screen" || s.type === "chat" ? 8 : 5.5;
   while (total() < 16 && guard++ < 40) scenes.forEach(s => { s.seconds = Math.min(max(s), Math.round((s.seconds + 0.2) * 10) / 10); });
   while (total() > 24 && guard++ < 80) scenes.forEach(s => { s.seconds = Math.max(2.4, Math.round((s.seconds - 0.2) * 10) / 10); });
   scenes.forEach((s, i) => { s.id = s.id || `s${i + 1}`; if (!s.sub) delete s.sub; if (!s.asset2) delete s.asset2; });
@@ -183,7 +184,8 @@ export async function planAngles(f, { ctx } = {}) {
   const check = (angles) => angles.flatMap(an => [...an.scenes.map(s => `${s.kicker || ""} ${s.text} ${s.sub || ""}`), an.captions.instagram, an.captions.tiktok]).flatMap(t => contentGuard(t, { allowedPrices }));
   const problems = check(base);
   if (problems.length) throw Object.assign(new Error(`Sjabloon afgekeurd door controle: ${[...new Set(problems)].join(", ")}`), { retryable: false });
-  if (!llmConfigured() || !ctx) return { angles: base, methode: "voorbeelddata (AI staat uit)" };
+  if (!llmConfigured() || !ctx) return { angles: base, methode: f.topic?.key === "verhaal" ? "sketches uit de bibliotheek (AI staat uit)" : "voorbeelddata (AI staat uit)" };
+  if (f.topic?.key === "verhaal") return newStoryAngles(f, base, { ctx, check });
   try {
     await ctx.step("Teksten schrijven (Claude)");
     const r = await ctx.llm(structured({
@@ -210,6 +212,42 @@ export async function planAngles(f, { ctx } = {}) {
   }
 }
 
+/**
+ * Verhaal-video's: twee sketches uit de bibliotheek en één gloednieuwe van Claude (beste model:
+ * creativiteit is hier het werk). Strenge controle; bij twijfel blijft de bibliotheek staan.
+ */
+async function newStoryAngles(f, base, { ctx, check }) {
+  try {
+    await ctx.step("Nieuwe sketch schrijven (Claude)");
+    const r = await ctx.llm(structured({
+      tier: "overtuigen", post: "marketing", maxTokens: 1800, signal: ctx.signal,
+      system: STORY_SYSTEM,
+      instruction: `Schrijf één nieuwe, originele sketch voor de doelgroep "${f.audience.label}". Niet dezelfde grap als de voorbeelden. Lever ook een Instagram-caption (max 600 tekens, eindigt met 'Bereken jouw website op ${f.site}') en een TikTok-caption (max 220 tekens).`,
+      untrusted: { pakketten: f.packages.map(p => ({ naam: p.name, prijs_eur: p.price_eur, wat: p.pitch })), voorbeelden: base.map(b => ({ naam: b.name, scenes: b.scenes.filter(s => ["hook", "chat", "twist"].includes(s.type)).map(s => ({ type: s.type, kicker: s.kicker, text: s.text, sub: s.sub, messages: s.messages })) })) },
+      schema: STORY_SCHEMA,
+    }));
+    const d = r.data;
+    const cut = (s, n) => String(s || "").slice(0, n);
+    const story = (d.scenes || []).filter(s => ["hook", "chat", "twist"].includes(s.type)).slice(0, 4).map(s => s.type === "chat"
+      ? { type: "chat", ...(s.kicker ? { kicker: cut(s.kicker, 40) } : {}), text: cut(s.text, 70), messages: (s.messages || []).slice(0, 5).map(m => ({ from: m.from === "me" ? "me" : "them", name: cut(m.name || (m.from === "me" ? "Jij" : ""), 24), text: cut(m.text, 80) })).filter(m => m.text), seconds: 6.5 }
+      : { type: s.type, kicker: cut(s.type === "twist" ? "Plottwist" : s.kicker, 40), text: cut(s.text, 80), ...(s.sub ? { sub: cut(s.sub, 90) } : {}), seconds: s.type === "twist" ? 3.6 : 3 });
+    if (story.length < 2 || !story.some(s => s.type === "twist") || story.some(s => s.type === "chat" && !s.messages.length)) return { angles: base, methode: "sketches uit de bibliotheek (nieuwe sketch onvolledig)" };
+    const tpl = base.find(b => b.scenes.some(s => s.type === "prices")) || base[0];
+    const tail = tpl.scenes.filter(s => ["prices", "cta"].includes(s.type)).map(s => ({ ...s, id: undefined }));
+    const scenes = [...story, ...tail];
+    fixDurations(scenes);
+    const opening = scenes[0].text.replace(/\*\*/g, "");
+    const fresh = { key: `nieuw_${cut(d.key, 20).replace(/[^a-z0-9_]/gi, "") || "sketch"}`, name: cut(d.naam, 80) || "Nieuwe sketch", why: `Nieuw geschreven door Claude. ${cut(d.waarom, 200)}`, scenes, opening, cta: "Bereken jouw website op strakwerkk.nl",
+      assets_used: [...new Set(scenes.map(s => s.asset).filter(Boolean))], captions: { ...tpl.captions, instagram: cut(d.instagram, 900) || tpl.captions.instagram, tiktok: cut(d.tiktok, 300) || tpl.captions.tiktok } };
+    const extra = [...scenes.flatMap(s => (s.messages || []).map(m => m.text))].flatMap(t => contentGuard(t, { allowedPrices: f.allowed_prices || [f.price_from_eur] }));
+    if (check([fresh]).length || extra.length || /\b(echte klant|waargebeurd|echt gebeurd)\b/i.test(JSON.stringify(scenes))) return { angles: base, methode: "sketches uit de bibliotheek (nieuwe sketch afgekeurd door controle)" };
+    return { angles: [fresh, ...base.slice(0, 2)], methode: "Claude (nieuwe sketch) + bibliotheek" };
+  } catch (e) {
+    if (e.budget || /Kostenlimiet|Stappenlimiet/.test(e.message)) throw e;
+    return { angles: base, methode: `sketches uit de bibliotheek (Claude niet beschikbaar: ${String(e.message).slice(0, 80)})` };
+  }
+}
+
 // ── Campagnes voor StrakWerk zelf (zonder klantproject) ───────────────────────
 // Afzender is altijd StrakWerk: eigen aanbod (pakketprijzen uit de website), eigen beelden
 // (schermopname en schermafbeeldingen van strakwerkk.nl) en eigen contactgegevens.
@@ -217,6 +255,7 @@ export const BRAND_TOPICS = {
   prijs: { title: "Wat kost een website laten maken?", keyword: "PRIJS" },
   configurator: { title: "Je websiteprijs in één minuut", keyword: "OFFERTE" },
   pakketten: { title: "Welk websitepakket past bij jou?", keyword: "PAKKET" },
+  verhaal: { title: "Verhaal met plottwist (sketch)", keyword: "WEBSITE" },
 };
 
 /** Feiten voor een StrakWerk-campagne: merkgegevens, prijzen van de site en eigen beelden. */
@@ -231,6 +270,7 @@ export function brandFactsFor({ brand, site, prices, assets, audienceKey, goal, 
     price_from_eur: prices.from_eur,
     assets: assets.map(a => ({ id: a.id, path: a.path, kind: a.kind, label: a.label, duration_s: a.duration_s ? Number(a.duration_s) : null, moments: a.moments || null, width: a.width, height: a.height })),
     whatsapp: brand.whatsapp, whatsapp_display: phoneNl(brand.whatsapp), site: brand.site,
+    story_seed: Math.floor(now.getTime() / 864e5),
     promo: promoActive ? { until: site.promo.until, label: site.promo.label, text: `${site.promo.free.map(k => PROMO_TEXT[k] || k).join(" en ")} gratis bij elke website` } : null,
   };
 }
@@ -283,12 +323,13 @@ export function brandAngles(f) {
       { key: "starter", name: "Starter uitgelicht", why: "Voor ondernemers die klein willen beginnen.",
         scenes: [hook(`Starter: **€${f.packages[0].price_eur}**`, f.packages[0].pitch), prices(), screen("Breid uit wanneer je wilt", "opties"), total(), cta()] },
     ],
+    verhaal: f.topic.key === "verhaal" ? pickStories(storyLibrary(f, { prices, cta, screen, total }), f.story_seed || 0) : null,
   }[f.topic.key];
   if (!T) throw Object.assign(new Error("Onbekend onderwerp."), { retryable: false });
   return T.map(a => {
     a.scenes.forEach(s => { if (!s.sub) delete s.sub; });
     fixDurations(a.scenes);
     const opening = a.scenes[0].text.replace(/\*\*/g, "");
-    return { ...a, opening, cta: "Bereken jouw website op strakwerkk.nl", assets_used: [...new Set(a.scenes.map(s => s.asset).filter(Boolean))], captions: brandCaptions(f, opening, a.scenes.some(s => s.type === "screen") ? "In de configurator stel je zelf je website samen en zie je direct je totaal." : "") };
+    return { ...a, opening, cta: "Bereken jouw website op strakwerkk.nl", assets_used: [...new Set(a.scenes.map(s => s.asset).filter(Boolean))], captions: brandCaptions(f, opening, f.topic.key === "verhaal" ? "(Een sketch van StrakWerk. Verzonnen, maar herkenbaar.)" : a.scenes.some(s => s.type === "screen") ? "In de configurator stel je zelf je website samen en zie je direct je totaal." : "") };
   });
 }
