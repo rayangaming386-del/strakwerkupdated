@@ -4,8 +4,8 @@
 // echte status uit de takenopslag: werkt een agent echt aan een taak, dan typt hij; staat er
 // niets, dan zit hij rustig; niet gekoppeld = lege stoel. Er wordt niets gesimuleerd.
 // Huisstijl: diepzwart, antraciet, metallic goud. Geen groen.
-import * as THREE from "/assets/js/three.module.min.js";
-import { OrbitControls } from "/assets/js/three-orbit.js";
+import * as THREE from "/hq/assets/vendor/three.module.min.js";
+import { OrbitControls } from "/hq/assets/vendor/three-orbit.js";
 
 const GOLD = 0xB9975B, GOLD_HI = 0xE2CA97, INK = 0x070708;
 // Accentkleur per medewerker (das, pc-strip, naambord). Bewust geen groen.

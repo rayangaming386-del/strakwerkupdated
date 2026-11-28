@@ -2,7 +2,9 @@
 // Alle statussen, bewegingen en overdrachten komen uit de takenopslag. Er wordt niets gesimuleerd.
 import { h, fmt, skeleton, errorBox, badge, TASK, empty, toast, modal, field } from "../ui.js";
 import { api } from "../api.js";
-import { renderOffice, AGENT_COLOR } from "/assets/office/office-art.js";
+import { renderOffice, AGENT_COLOR as ART_COLOR } from "/assets/office/office-art.js";
+// Accentkleuren in HQ zonder groen (huisstijl).
+const AGENT_COLOR = { ...ART_COLOR, scout: "#7F9CC4", auditor: "#9DAED0", insights: "#A9C3D6" };
 import { taskControls, resultView } from "./tasks.js";
 
 const store = { get: (k) => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
@@ -100,7 +102,7 @@ export async function mount(root, ctx) {
     const hint = h("p", { class: "o3-hint faint" }, "Slepen om te draaien · scrollen of knijpen om te zoomen · klik op een kamer · dubbelklik voor overzicht");
     stage.replaceChildren(h("div", { class: "world" }, h("div", { class: "card office-card o3-card" }, o3wrap, hint), panelHost));
     o3loading = true;
-    import("/assets/office/office3d.js").then((m) => {
+    import("./office3d.js").then((m) => {
       if (!m.webglAvailable()) throw new Error("WebGL is niet beschikbaar in deze browser.");
       if (view !== "3d" || !o3wrap.isConnected) return;
       o3wrap.replaceChildren();
