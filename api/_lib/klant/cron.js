@@ -9,6 +9,8 @@ import { weeklyProposals } from "./project.js";
 import { flushNotifications } from "./notify.js";
 import { dayListTick } from "./calls.js";
 import { amsParts, isoWeekKey } from "../content/studio.js";
+import { dispatchConfigured, dispatchScoutWorker } from "../content/dispatch.js";
+import { scoutExternal } from "../worker.js";
 
 async function once(key, hours) {
   const r = await one(`insert into hq.settings (key, value, updated_at) values ($1, '{}'::jsonb, now())
@@ -58,6 +60,14 @@ export async function klantCron(now = new Date()) {
       out.scout = n;
     }
   } catch (e) { out.scout = { fout: e.message }; }
+  // Scout-worker in GitHub Actions direct starten als er een ontdekronde wacht (hooguit eens per 10 min).
+  try {
+    if (dispatchConfigured() && await one("select 1 from hq.tasks where agent_key='scout' and kind='ontdekken' and status='in_wachtrij' and control is null and run_after<=now() limit 1") && await scoutExternal()) {
+      const ok = await one(`insert into hq.settings (key, value, updated_at) values ('scout_dispatch_at', '{}'::jsonb, now())
+        on conflict (key) do update set updated_at=now() where hq.settings.updated_at < now() - interval '10 minutes' returning key`);
+      if (ok) out.scout_dispatch = await dispatchScoutWorker();
+    }
+  } catch (e) { out.scout_dispatch = { fout: e.message }; }
   // Wekelijkse analyse (maandag): voorstellen voor conversie en vindbaarheid uit echte gegevens.
   if (amsParts(now).wd === 1 && await once("weekly_proposals_at", 24 * 6)) { try { out.voorstellen = await weeklyProposals(); } catch (e) { out.voorstellen = { fout: e.message }; } }
   return out;

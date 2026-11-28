@@ -425,3 +425,39 @@ test("mailtest via Gmail API: echte verzending naar eigen adres, antwoord via Em
     google.close();
   }
 });
+
+test("Scout: reserve-kaartservers en ontdekrondes buiten Cloudflare", async () => {
+  const { agentFilter, enqueue } = await import("../api/_lib/queue.js");
+  assert.deepEqual(agentFilter({ exclude: ["video"], excludeKinds: ["ontdekken"] }), { sql: "and agent_key <> all($1::text[]) and kind <> all($2::text[])", vals: [["video"], ["ontdekken"]] });
+  assert.deepEqual(agentFilter({ only: ["scout"], kinds: ["ontdekken"] }, 3), { sql: "and agent_key = any($3::text[]) and kind = any($4::text[])", vals: [["scout"], ["ontdekken"]] });
+  // Eerste server ligt eruit (521, zoals vanuit Cloudflare), de tweede antwoordt.
+  const down = http.createServer((rq, rs) => { rs.writeHead(521); rs.end(); });
+  await new Promise(r => down.listen(0, "127.0.0.1", r));
+  const good = process.env.OVERPASS_URL;
+  const d = await import("../api/_lib/klant/discover.js");
+  try {
+    process.env.OVERPASS_URL = `http://127.0.0.1:${down.address().port}/api/interpreter, ${good}`;
+    assert.equal(d.overpassServers().length, 2);
+    OSM.elements = [{ type: "node", id: 1 }];
+    assert.equal((await d.overpass("[out:json];")).length, 1, "valt terug op de tweede server");
+    process.env.OVERPASS_URL = `http://127.0.0.1:${down.address().port}/api/interpreter`;
+    await assert.rejects(d.overpass("[out:json];"), (e) => e.retryable === true && /niet bereikbaar.*521/.test(e.message), "alle servers weg: tijdelijk, later opnieuw");
+  } finally { process.env.OVERPASS_URL = good; down.close(); OSM.elements = []; }
+  delete process.env.OVERPASS_URL; assert.equal(d.overpassServers().length, 3, "standaard drie openbare servers"); process.env.OVERPASS_URL = good;
+
+  // Met hartslag van de Scout-worker laat de serverloze worker ontdekrondes liggen.
+  await mods.db.q("insert into hq.settings (key, value, updated_at) values ('scout_worker', '{}'::jsonb, now()) on conflict (key) do update set updated_at=now()");
+  const t = await mods.db.tx((db) => enqueue(db, { agent: "scout", kind: "ontdekken", title: "Ontdekken extern", input: { segment: "autobedrijven", city: "Delft", limit: 2 }, idempotencyKey: "extern-1" }));
+  await mods.worker.runWorker({ source: "test", budgetMs: 10_000 });
+  assert.equal((await one("select status from hq.tasks where id=$1", [t.id])).status, "in_wachtrij", "Cloudflare-worker slaat ontdekken over");
+  const { runScoutWorker } = await import("../scripts/scout-worker.mjs");
+  const r = await runScoutWorker({ budgetMs: 60_000, log: () => {} });
+  assert.equal(r.processed, 1, JSON.stringify(r));
+  assert.equal((await one("select status from hq.tasks where id=$1", [t.id])).status, "afgerond");
+  const hb = await one("select value from hq.settings where key='scout_worker'");
+  assert.equal(hb.value.last_run.processed, 1);
+  // Hartslag ouder dan 30 uur: Cloudflare probeert het weer zelf.
+  await mods.db.q("update hq.settings set updated_at=now() - interval '31 hours' where key='scout_worker'");
+  assert.equal(await mods.worker.scoutExternal(), false);
+  await mods.db.q("delete from hq.settings where key='scout_worker'");
+});

@@ -1,0 +1,50 @@
+# Scout-worker voor StrakWerk HQ: zoekt bedrijven via OpenStreetMap (Overpass) buiten
+# Cloudflare, waar de openbare kaartservers vaak onbereikbaar zijn. Draait zes keer per dag en
+# direct na een nieuwe ontdekronde (HQ stuurt een workflow_dispatch als GITHUB_RENDER_TOKEN is
+# ingesteld). Elke run geeft een hartslag; zolang die er is, laat de Worker in Cloudflare de
+# ontdekrondes hieraan over. Kosten: alleen gratis GitHub Actions-minuten.
+# Benodigde repository-secret: HQ_DATABASE_URL (Supabase Session pooler, poort 5432).
+name: HQ scout-worker
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 5-20/3 * * *"
+concurrency:
+  group: hq-scout
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  scout:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      DATABASE_URL: ${{ secrets.HQ_DATABASE_URL }}
+    steps:
+      - name: Controleren of de secret er is
+        id: cfg
+        run: |
+          if [ -z "$DATABASE_URL" ]; then
+            echo "HQ_DATABASE_URL ontbreekt; niets te doen."; echo "ok=false" >> "$GITHUB_OUTPUT"
+          else echo "ok=true" >> "$GITHUB_OUTPUT"; fi
+      - name: Hartslag en is er iets te zoeken?
+        id: work
+        if: steps.cfg.outputs.ok == 'true'
+        run: |
+          psql "$DATABASE_URL" -qtAc "insert into hq.settings (key, value, updated_at) values ('scout_worker', jsonb_build_object('last_seen', now(), 'host', 'GitHub Actions'), now()) on conflict (key) do update set value = hq.settings.value || excluded.value, updated_at = now()" || true
+          n=$(psql "$DATABASE_URL" -tAc "select count(*) from hq.tasks where agent_key='scout' and kind='ontdekken' and status='in_wachtrij' and control is null and run_after <= now()" 2>/dev/null || echo 1)
+          echo "Ontdekrondes in de wachtrij: $n"
+          if [ "$n" = "0" ]; then echo "go=false" >> "$GITHUB_OUTPUT"; else echo "go=true" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@v4
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+        with:
+          node-version: 22
+          cache: npm
+      - name: Afhankelijkheden
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+        run: npm ci --no-audit --no-fund --ignore-scripts
+      - name: Ontdekrondes uitvoeren
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+        run: npm run scout-worker

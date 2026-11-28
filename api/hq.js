@@ -109,8 +109,10 @@ async function overview(envName) {
 }
 
 // ── Instellingen ─────────────────────────────────────────────────────────
-function integrations() {
+async function integrations() {
   const vm = vercelSrc.missing();
+  const sw = await one("select value, updated_at from hq.settings where key='scout_worker'").catch(() => null);
+  const swOk = sw && Date.now() - new Date(sw.updated_at).getTime() < 30 * 3600_000;
   return [
     { key: "database", label: "Database (Supabase Postgres)", state: env.databaseUrl ? "gekoppeld" : "niet_gekoppeld", missing: env.databaseUrl ? [] : ["DATABASE_URL"] },
     { key: "auth", label: "Supabase Auth", state: env.supabaseUrl && env.supabasePublicKey ? "gekoppeld" : "niet_gekoppeld", missing: missingCore().filter(m => m.startsWith("SUPABASE")) },
@@ -123,6 +125,7 @@ function integrations() {
     { key: "opslag", label: "Video-opslag (Supabase Storage)", state: storageDriver() === "supabase" ? "gekoppeld" : storageDriver() === "local" ? "beperkt" : "niet_gekoppeld", missing: storageDriver() === "supabase" ? [] : ["SUPABASE_SECRET_KEY"], note: "Privé-bucket hq-media; afspelen via kortlevende links." },
     { key: "instagram", label: "Instagram API (professioneel account)", state: missingIg().length ? "niet_gekoppeld" : "beperkt", missing: missingIg(), note: "Na instellen: koppel je account in Contentstudio › Automatisering. Zonder koppeling: export." },
     { key: "render", label: "Render-worker direct starten (GitHub Actions)", state: dispatchConfigured() ? "gekoppeld" : "beperkt", missing: dispatchConfigured() ? [] : ["GITHUB_RENDER_TOKEN", "GITHUB_RENDER_REPO"], note: "Zonder: de workflow draait 3× per dag, of start npm run render-worker zelf." },
+    { key: "scout", label: "Scout-worker (OpenStreetMap via GitHub Actions)", state: swOk ? "gekoppeld" : "beperkt", missing: swOk ? [] : ["GitHub-secret HQ_DATABASE_URL"], note: swOk ? `Laatste hartslag ${new Date(sw.updated_at).toLocaleString("nl-NL", { timeZone: "Europe/Amsterdam" })}.` : "Zonder: Scout zoekt vanuit Cloudflare, waar de kaartservers vaak onbereikbaar zijn." },
     { key: "tiktok", label: "TikTok-publicatie", state: "niet_gekoppeld", missing: [], note: "Export (MP4, cover, caption). Een publicatiedienst vraagt eerst jouw akkoord over prijs en voorwaarden." },
   ];
 }
@@ -134,7 +137,7 @@ async function settings(auth) {
     spentTodayUsd(),
   ]);
   return { limits, recurring: recurring?.value || { enabled: false }, packages: packages.rows, members: members.rows, roles: ROLES.map(r => ({ key: r, label: ROLE_LABEL[r] })),
-    integrations: integrations(), spentTodayUsd: spent, mfaRoles: env.mfaRoles };
+    integrations: await integrations(), spentTodayUsd: spent, mfaRoles: env.mfaRoles };
 }
 
 const LIMIT_RULES = { max_concurrent: [1, 4], task_timeout_s: [15, 55], max_steps: [3, 20], max_attempts: [1, 3], max_cost_usd_per_task: [0, 2], daily_budget_usd: [0, 25] };

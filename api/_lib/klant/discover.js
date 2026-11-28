@@ -10,8 +10,15 @@ import { legalFromName, legalFromSite, LEGAL_FORMS, LEGAL_SOURCES } from "./lega
 import { normalizeDomain, companyKey } from "../crm.js";
 import { normEmail, normPhone } from "./contact.js";
 import { enqueue } from "../queue.js";
+import { isWorkers } from "../runtime.js";
 
-const OVERPASS = () => (process.env.OVERPASS_URL || "https://overpass-api.de/api/interpreter").trim();
+// Meerdere openbare Overpass-servers (dezelfde OpenStreetMap-data): valt er één uit, dan de
+// volgende. OVERPASS_URL mag een lijst zijn, gescheiden door komma's.
+export const DEFAULT_OVERPASS = ["https://overpass-api.de/api/interpreter", "https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter"];
+export const overpassServers = () => {
+  const list = String(process.env.OVERPASS_URL || "").split(",").map(s => s.trim()).filter(s => /^https?:\/\//.test(s));
+  return list.length ? list : DEFAULT_OVERPASS;
+};
 export const OSM_SOURCE = "OpenStreetMap (Overpass API) · © OpenStreetMap-bijdragers, ODbL";
 
 export function overpassQuery(tags, city, limit = 40) {
@@ -19,14 +26,27 @@ export function overpassQuery(tags, city, limit = 40) {
   return `[out:json][timeout:18];area["name"="${city.replace(/"/g, "")}"]["boundary"="administrative"]->.a;(${sel});out center tags ${Math.min(limit, 100)};`;
 }
 
-async function overpass(query) {
-  let res;
-  try {
-    res = await fetch(OVERPASS(), { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "StrakWerkHQ/1.0 (+https://www.strakwerkk.nl)" }, body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(20_000) });
-  } catch (e) { throw Object.assign(new Error(`OpenStreetMap niet bereikbaar (${e.name}).`), { retryable: true }); }
-  if (res.status === 429 || res.status === 504) throw Object.assign(new Error("OpenStreetMap is druk (limiet); later opnieuw."), { retryable: true });
-  if (!res.ok) throw Object.assign(new Error(`OpenStreetMap gaf ${res.status}.`), { retryable: false });
-  return (await res.json()).elements || [];
+export async function overpass(query, { budgetMs = 60_000 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  const fails = [];
+  let busy = false;
+  for (const url of overpassServers()) {
+    const left = deadline - Date.now();
+    if (left < 3000) break;
+    const host = (() => { try { return new URL(url).host; } catch { return url; } })();
+    let res;
+    try {
+      res = await fetch(url, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", "user-agent": "StrakWerkHQ/1.0 (+https://www.strakwerkk.nl)" }, body: new URLSearchParams({ data: query }), signal: AbortSignal.timeout(Math.min(25_000, left)) });
+    } catch (e) { fails.push(`${host}: niet bereikbaar (${e.name})`); continue; }
+    if (res.ok) {
+      try { return (await res.json()).elements || []; } catch { fails.push(`${host}: onleesbaar antwoord`); continue; }
+    }
+    if (res.status === 400) throw Object.assign(new Error(`OpenStreetMap weigerde de zoekvraag (${host}: 400).`), { retryable: false });
+    if (res.status === 429 || res.status === 504) busy = true;
+    fails.push(`${host}: ${res.status}`);
+  }
+  // Alle servers mislukt: tijdelijk probleem, later opnieuw (nooit "geen bedrijven" verzinnen).
+  throw Object.assign(new Error(`${busy ? "OpenStreetMap is druk" : "OpenStreetMap niet bereikbaar"} (${fails.join("; ") || "geen tijd meer"}). Later opnieuw.`), { retryable: true });
 }
 
 const slug = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/&/g, "en").replace(/[^a-z0-9]+/g, "").slice(0, 40);
@@ -100,7 +120,7 @@ export function scoreLead({ segmentActive = true, websiteStatus: ws, concrete = 
 export async function discover({ segment, city, limit = 20, isTest = false, actorLabel = "agent:scout", inline = false }) {
   const seg = await one("select * from hq.segments where key=$1", [segment]);
   if (!seg) throw Object.assign(new Error("Onbekend segment."), { retryable: false });
-  const els = await overpass(overpassQuery(seg.osm_tags, city, limit * 2));
+  const els = await overpass(overpassQuery(seg.osm_tags, city, limit * 2), { budgetMs: isWorkers ? 20_000 : 90_000 });
   const out = { found: els.length, new: [], existing: [], skipped: [] };
   for (const el of els.slice(0, limit * 2)) {
     if (out.new.length >= limit) break;

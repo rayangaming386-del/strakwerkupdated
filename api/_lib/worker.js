@@ -111,8 +111,20 @@ let lastKick = 0;
 /** Verwerkt taken tot de wachtrij leeg is of het tijdsbudget op is. */
 // De serverloze worker pakt nooit video-taken op: die vragen ffmpeg/Chromium (render-worker).
 export const SERVERLESS_FILTER = { exclude: ["video"] };
+// Scout "ontdekken" vraagt OpenStreetMap, dat vanuit Cloudflare vaak onbereikbaar is. Draait de
+// Scout-worker in GitHub Actions (hartslag in hq.settings 'scout_worker', laatste 30 uur), dan
+// laat de serverloze worker die taaksoort aan hem over. Zonder hartslag probeert hij het zelf.
+export const SCOUT_EXTERNAL_KINDS = ["ontdekken"];
+export async function scoutExternal() {
+  const r = await one("select 1 from hq.settings where key='scout_worker' and updated_at > now() - interval '30 hours'").catch(() => null);
+  return Boolean(r);
+}
+export async function serverlessFilter() {
+  return (await scoutExternal()) ? { ...SERVERLESS_FILTER, excludeKinds: SCOUT_EXTERNAL_KINDS } : SERVERLESS_FILTER;
+}
 
-export async function runWorker({ budgetMs = 50_000, source = "onbekend", filter = SERVERLESS_FILTER, maxTasks = Infinity } = {}) {
+export async function runWorker({ budgetMs = 50_000, source = "onbekend", filter = null, maxTasks = Infinity } = {}) {
+  filter = filter || await serverlessFilter();
   const workerId = `${source}:${randomUUID().slice(0, 8)}`;
   const started = Date.now();
   let processed = 0, reason = "leeg";
@@ -134,7 +146,8 @@ export async function runWorker({ budgetMs = 50_000, source = "onbekend", filter
 /** Licht "aanstoten" vanuit een HQ-poll: alleen als er werk ligt, hooguit eens per 10 s per instantie. */
 export async function kickIfNeeded(waitUntil) {
   if (Date.now() - lastKick < 10_000) return false;
-  const pending = await one("select 1 from hq.tasks where agent_key<>'video' and ((status='in_wachtrij' and run_after<=now() and control is null) or (status='bezig' and lease_until < now())) limit 1");
+  const f = agentFilter(await serverlessFilter());
+  const pending = await one(`select 1 from hq.tasks where ((status='in_wachtrij' and run_after<=now() and control is null) or (status='bezig' and lease_until < now())) ${f.sql} limit 1`, f.vals);
   if (!pending) return false;
   lastKick = Date.now();
   waitUntil(runWorker({ source: "poll", budgetMs: isWorkers ? 25_000 : 50_000 }).catch(e => console.error(`[worker] ${e.message}`)));
