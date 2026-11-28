@@ -337,7 +337,7 @@ test("keten Scout → Auditor → goedkeuring → Sales → goedkeuring werkt en
   assert.equal((await mods.db.one("select status from hq.leads where id=$1", [lead.id])).status, "benaderd");
   const world = (await req("/api/hq/world", { cookie: s })).json;
   assert.equal(world.missions.find(m => m.key === "eerste_keten").done, true);
-  assert.equal(world.agents.find(a => a.key === "rank").status, "niet_gekoppeld", "niet-aangesloten rollen heten niet actief");
+  assert.equal(world.agents.find(a => a.key === "rank").status, "beschikbaar", "Rank is nu aangesloten (vindbaarheidscontrole)");
 });
 
 test("robots.txt wordt gerespecteerd en een ontbrekende website wordt eerlijk gemeld", async () => {

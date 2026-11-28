@@ -425,3 +425,87 @@ test("mailtest via Gmail API: echte verzending naar eigen adres, antwoord via Em
     google.close();
   }
 });
+
+test("Scout: reserve-kaartservers en ontdekrondes buiten Cloudflare", async () => {
+  const { agentFilter, enqueue } = await import("../api/_lib/queue.js");
+  assert.deepEqual(agentFilter({ exclude: ["video"], excludeKinds: ["ontdekken"] }), { sql: "and agent_key <> all($1::text[]) and kind <> all($2::text[])", vals: [["video"], ["ontdekken"]] });
+  assert.deepEqual(agentFilter({ only: ["scout"], kinds: ["ontdekken"] }, 3), { sql: "and agent_key = any($3::text[]) and kind = any($4::text[])", vals: [["scout"], ["ontdekken"]] });
+  // Eerste server ligt eruit (521, zoals vanuit Cloudflare), de tweede antwoordt.
+  const down = http.createServer((rq, rs) => { rs.writeHead(521); rs.end(); });
+  await new Promise(r => down.listen(0, "127.0.0.1", r));
+  const good = process.env.OVERPASS_URL;
+  const d = await import("../api/_lib/klant/discover.js");
+  try {
+    process.env.OVERPASS_URL = `http://127.0.0.1:${down.address().port}/api/interpreter, ${good}`;
+    assert.equal(d.overpassServers().length, 2);
+    OSM.elements = [{ type: "node", id: 1 }];
+    assert.equal((await d.overpass("[out:json];")).length, 1, "valt terug op de tweede server");
+    process.env.OVERPASS_URL = `http://127.0.0.1:${down.address().port}/api/interpreter`;
+    await assert.rejects(d.overpass("[out:json];"), (e) => e.retryable === true && /niet bereikbaar.*521/.test(e.message), "alle servers weg: tijdelijk, later opnieuw");
+  } finally { process.env.OVERPASS_URL = good; down.close(); OSM.elements = []; }
+  delete process.env.OVERPASS_URL; assert.equal(d.overpassServers().length, 3, "standaard drie openbare servers"); process.env.OVERPASS_URL = good;
+
+  // Met hartslag van de Scout-worker laat de serverloze worker ontdekrondes liggen.
+  await mods.db.q("insert into hq.settings (key, value, updated_at) values ('scout_worker', '{}'::jsonb, now()) on conflict (key) do update set updated_at=now()");
+  const t = await mods.db.tx((db) => enqueue(db, { agent: "scout", kind: "ontdekken", title: "Ontdekken extern", input: { segment: "autobedrijven", city: "Delft", limit: 2 }, idempotencyKey: "extern-1" }));
+  await mods.worker.runWorker({ source: "test", budgetMs: 10_000 });
+  assert.equal((await one("select status from hq.tasks where id=$1", [t.id])).status, "in_wachtrij", "Cloudflare-worker slaat ontdekken over");
+  const { runScoutWorker } = await import("../scripts/scout-worker.mjs");
+  const r = await runScoutWorker({ budgetMs: 60_000, log: () => {} });
+  assert.equal(r.processed, 1, JSON.stringify(r));
+  assert.equal((await one("select status from hq.tasks where id=$1", [t.id])).status, "afgerond");
+  const hb = await one("select value from hq.settings where key='scout_worker'");
+  assert.equal(hb.value.last_run.processed, 1);
+  // Hartslag ouder dan 30 uur: Cloudflare probeert het weer zelf.
+  await mods.db.q("update hq.settings set updated_at=now() - interval '31 hours' where key='scout_worker'");
+  assert.equal(await mods.worker.scoutExternal(), false);
+  await mods.db.q("delete from hq.settings where key='scout_worker'");
+});
+
+test("Care, Insights, Rank en Builder doen echt werk met echte gegevens", async () => {
+  const { enqueue } = await import("../api/_lib/queue.js");
+  const reg = await import("../api/_lib/agents/registry.js");
+  for (const k of ["care", "insights", "rank", "builder"]) assert.equal(reg.connection(k).connected, true, k);
+  const siteUrl = `http://barbershop-bravo.nl:${sitePort}/`;
+  const lead = await one("insert into hq.leads (company, company_key, status, is_test, source) values ('Kapper Nazorg', 'kappernazorg', 'gewonnen', true, 'handmatig') returning id");
+  const pr = await one(`insert into hq.projects (slug, name, lead_id, status, live_url, delivered_at, is_test, scope) values ('kapper-nazorg', 'Kapper Nazorg', $1, 'nazorg', $2, now() - interval '160 days', true, $3) returning *`,
+    [lead.id, siteUrl, { onderdelen: [{ name: "Starter-website", qty: 1 }, { name: "Extra pagina", qty: 2 }] }]);
+  await mods.db.q("insert into hq.outreach (lead_id, project_id, channel, kind, status, body, to_address, idempotency_key, is_test, created_at) values ($1,$2,'whatsapp','review_verzoek','concept','x','0612345678','test-review-oud',true, now() - interval '25 days')", [lead.id, pr.id]);
+  const run = async (agent, kind, input) => {
+    const t = await mods.db.tx((db) => enqueue(db, { agent, kind, title: `${agent} test`, input, idempotencyKey: `team-${agent}-${kind}-${randomUUID()}`, timeoutS: 60 }));
+    await mods.worker.runWorker({ source: "test", budgetMs: 90_000, filter: { only: [agent] } });
+    return one("select status, result, error from hq.tasks where id=$1", [t.id]);
+  };
+  // Care: site online, reviewverzoek blijft liggen, tijd voor onderhoud → taken op Vandaag.
+  const care = await run("care", "nazorg_ronde", { is_test: true });
+  assert.equal(care.status, "afgerond", care.error);
+  assert.ok(care.result.projecten >= 1);
+  const acts = (await mods.db.q("select source_key from hq.actions where lead_id=$1", [lead.id])).rows.map(r => r.source_key);
+  assert.ok(acts.includes(`care:review:${pr.id}`) && acts.includes(`care:onderhoud:${pr.id}`), JSON.stringify(acts));
+  assert.ok(!acts.includes(`care:offline:${pr.id}`), "site is bereikbaar");
+  await mods.db.q("update hq.projects set live_url=$2 where id=$1", [pr.id, `${siteUrl}weg`]);
+  await run("care", "nazorg_ronde", { is_test: true });
+  assert.ok(await one("select 1 from hq.actions where source_key=$1", [`care:offline:${pr.id}`]), "site offline → taak met hoogste prioriteit");
+  await mods.db.q("update hq.projects set live_url=$2 where id=$1", [pr.id, siteUrl]);
+  // Rank: echte metingen van de site (geen omschrijving, geen sitemap).
+  const rank = await run("rank", "seo_check", { url: siteUrl });
+  assert.equal(rank.status, "afgerond", rank.error);
+  const s = rank.result.sites[0];
+  assert.equal(s.reachable, true); assert.equal(s.title, "Barbershop Bravo");
+  assert.ok(s.issues.some(i => /omschrijving/.test(i.punt)) && s.issues.some(i => /sitemap/i.test(i.punt)), JSON.stringify(s.issues));
+  assert.ok(s.ok.includes("robots.txt aanwezig"));
+  // Insights: weekrapport uit de database (testomgeving), met eerlijke notitie bij weinig data.
+  const ins = await run("insights", "weekrapport", { is_test: true });
+  assert.equal(ins.status, "afgerond", ins.error);
+  assert.ok("deze_week" in ins.result.aanvragen && "vorige_week" in ins.result.betaald);
+  assert.ok(ins.result.notities.some(n => /Te weinig/.test(n)));
+  // Builder: briefing met checklist uit de offerte, en technische controle van de live site.
+  const bb = await run("builder", "bouwbriefing", { project_id: pr.id });
+  assert.equal(bb.status, "afgerond", bb.error);
+  assert.ok(bb.result.checklist.some(c => c.taak === "Extra pagina (2×)"));
+  assert.equal(bb.result.intake.compleet, false);
+  const oc = await run("builder", "oplevercontrole", { project_id: pr.id, url: siteUrl });
+  assert.equal(oc.status, "afgerond", oc.error);
+  assert.ok(!oc.result.issues.some(i => /bel-, WhatsApp/.test(i.punt)), "belknop staat erop");
+  assert.ok(await one("select 1 from hq.project_history where project_id=$1 and actor_label='agent:builder' and note like 'Technische controle%'", [pr.id]));
+});

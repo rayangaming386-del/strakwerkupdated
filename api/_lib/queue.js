@@ -76,10 +76,16 @@ export async function spentTodayUsd(db = getPool()) {
 
 // Welke agents een uitvoerder mag oppakken: de serverloze worker doet alles behalve video
 // (renderen vraagt ffmpeg en Chromium); de render-worker doet alleen video.
-export function agentFilter({ only = null, exclude = null } = {}, startAt = 1) {
-  if (only?.length) return { sql: `and agent_key = any($${startAt}::text[])`, vals: [only] };
-  if (exclude?.length) return { sql: `and agent_key <> all($${startAt}::text[])`, vals: [exclude] };
-  return { sql: "", vals: [] };
+// kinds/excludeKinds: per taaksoort (Scout "ontdekken" kan buiten Cloudflare draaien, zie
+// scripts/scout-worker.mjs).
+export function agentFilter({ only = null, exclude = null, kinds = null, excludeKinds = null } = {}, startAt = 1) {
+  const conds = [], vals = [];
+  const add = (sql, v) => { vals.push(v); conds.push(sql.replace("$?", `$${startAt + vals.length - 1}`)); };
+  if (only?.length) add("agent_key = any($?::text[])", only);
+  else if (exclude?.length) add("agent_key <> all($?::text[])", exclude);
+  if (kinds?.length) add("kind = any($?::text[])", kinds);
+  if (excludeKinds?.length) add("kind <> all($?::text[])", excludeKinds);
+  return { sql: conds.map(c => `and ${c}`).join(" "), vals };
 }
 
 export async function claimNext(workerId, filter = {}) {

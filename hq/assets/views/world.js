@@ -24,8 +24,11 @@ export async function startChainDialog(ctx, presetLeadId = null, onDone = () => 
 }
 
 export async function mount(root, ctx) {
-  let view = store.get("hq-world-view") || (matchMedia("(max-width: 700px)").matches ? "lijst" : "kantoor");
+  // Standaard het 3D-kantoor (valt terug op de plattegrond zonder WebGL).
+  let view = store.get("hq-world-view-2") || "3d";
   let data = null, selected = store.get("hq-world-agent") || "scout", lastEventId = null, events = [], office = null, detail = null;
+  let o3 = null, o3wrap = null, panelHost = null, o3loading = false;
+  const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
   const seg = h("div", { class: "seg", role: "group", "aria-label": "Weergave" });
   const startBtn = ctx.can("tasks.start") ? h("button", { class: "btn btn-gold", type: "button", onclick: () => startChainDialog(ctx, null, refresh) }, "Keten starten") : null;
   const stage = h("div", {}, skeleton(2, "g2"));
@@ -34,8 +37,8 @@ export async function mount(root, ctx) {
     h("summary", {}, h("span", { class: "chev", "aria-hidden": "true" }, "›"), "Activiteitentijdlijn", h("span", { class: "faint", style: { fontWeight: 400, fontSize: ".82rem" } }, "statusovergangen, stappen en overdrachten uit de takenopslag")), tlList);
   timeline.addEventListener("toggle", () => store.set("hq-tl", timeline.open ? "open" : "dicht"));
   const missions = h("div", {});
-  const renderSeg = () => seg.replaceChildren(...[["kantoor", "Kantoorweergave"], ["lijst", "Lijstweergave"]].map(([k, v]) =>
-    h("button", { type: "button", "aria-pressed": String(view === k), onclick: () => { view = k; store.set("hq-world-view", k); renderSeg(); draw(true); } }, v)));
+  const renderSeg = () => seg.replaceChildren(...[["3d", "3D-kantoor"], ["kantoor", "Plattegrond"], ["lijst", "Lijst"]].map(([k, v]) =>
+    h("button", { type: "button", "aria-pressed": String(view === k), onclick: () => { view = k; store.set("hq-world-view-2", k); renderSeg(); draw(true); } }, v)));
   renderSeg();
   root.append(h("div", { class: "section-h" }, seg, h("div", { class: "row" }, startBtn)), stage, timeline, missions);
 
@@ -51,7 +54,7 @@ export async function mount(root, ctx) {
     const lvlNext = [100, 250, 500, 1000][a.xp.level - 1] || 1000;
     const myEvents = events.filter(e => e.to_agent === a.key || e.from_agent === a.key).slice(0, 8);
     return h("div", { class: "card stack", "aria-live": "polite" },
-      h("div", { class: "agent-h" }, h("div", { class: "av", style: { background: AGENT_COLOR[a.key] } }, a.name[0]),
+      h("div", { class: "agent-h" }, h("div", { class: "av", style: { background: AGENT_COLOR[a.key] || "#B9975B" } }, a.name[0]),
         h("div", {}, h("h2", {}, a.name), h("p", { class: "muted", style: { fontSize: ".84rem" } }, `${a.title} · zone ${a.zone}`)), h("span", { class: "spacer" }), badge(TASK, a.status)),
       h("p", { style: { fontSize: ".88rem" } }, a.mission),
       !conn.connected ? h("div", { class: "notlinked" }, h("strong", {}, "Niet gekoppeld"), h("p", {}, conn.note), conn.missing?.length ? h("p", {}, `Ontbreekt: ${conn.missing.join(", ")}`) : null)
@@ -82,10 +85,41 @@ export async function mount(root, ctx) {
         h("td", {}, h("button", { class: "btn btn-sm", type: "button", onclick: async () => { selected = a.key; store.set("hq-world-agent", a.key); await loadDetail(); draw(true); document.getElementById("agent-panel")?.scrollIntoView({ behavior: "smooth", block: "start" }); } }, "Details")))))));
   }
 
+  const selectAgent = async (k) => {
+    selected = k; store.set("hq-world-agent", k); office?.select?.(k); o3?.select(k);
+    await loadDetail(); panelHost?.replaceChildren(agentPanel(data.agents.find(y => y.key === k)));
+  };
+
+  function draw3d(a) {
+    // Bestaand 3D-kantoor bijwerken in plaats van opnieuw bouwen (geen nieuwe WebGL-context per poll).
+    if (o3 && o3wrap?.isConnected) { o3.update(data.agents); panelHost.replaceChildren(agentPanel(a)); return; }
+    if (o3loading) return;
+    o3?.destroy(); o3 = null;
+    o3wrap = h("div", { class: "office3d", "aria-busy": "true" }, h("p", { class: "o3-load faint" }, "Kantoor laden…"));
+    panelHost = h("aside", { class: "ctx", id: "agent-panel", "aria-label": "Contextpaneel" }, agentPanel(a));
+    const hint = h("p", { class: "o3-hint faint" }, "Slepen om te draaien · scrollen of knijpen om te zoomen · klik op een kamer · dubbelklik voor overzicht");
+    stage.replaceChildren(h("div", { class: "world" }, h("div", { class: "card office-card o3-card" }, o3wrap, hint), panelHost));
+    o3loading = true;
+    import("/assets/office/office3d.js").then((m) => {
+      if (!m.webglAvailable()) throw new Error("WebGL is niet beschikbaar in deze browser.");
+      if (view !== "3d" || !o3wrap.isConnected) return;
+      o3wrap.replaceChildren();
+      o3wrap.removeAttribute("aria-busy");
+      o3 = m.create3DOffice(o3wrap, { agents: data.agents, reducedMotion: reduced, onSelect: (k) => selectAgent(k) });
+      o3.select(selected);
+    }).catch((e) => {
+      toast(`3D-kantoor niet beschikbaar (${e.message}). Plattegrond getoond.`, "bad");
+      view = "kantoor"; renderSeg(); draw(true);
+    }).finally(() => { o3loading = false; });
+  }
+
   function draw(full = false) {
     if (!data) return;
     const a = data.agents.find(x => x.key === selected) || data.agents[0];
+    if (view === "3d") { draw3d(a); drawMissions(); return; }
+    o3?.destroy(); o3 = null; o3wrap = null;
     const panel = h("aside", { class: "ctx", id: "agent-panel", "aria-label": "Contextpaneel" }, agentPanel(a));
+    panelHost = panel;
     if (view === "kantoor") {
       const svgWrap = h("div", { class: "office" });
       const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -101,6 +135,10 @@ export async function mount(root, ctx) {
       office = null;
       stage.replaceChildren(h("div", { class: "stack" }, listView(), panel));
     }
+    drawMissions();
+  }
+
+  function drawMissions() {
     missions.replaceChildren(h("div", { class: "card" }, h("div", { class: "card-h" }, h("h2", {}, "Missies en mijlpalen"), h("p", { class: "muted" }, "Punten alleen voor afgeronde én goedgekeurde resultaten. Niet voor aantallen berichten, tokens of activiteit.")),
       h("div", { class: "missions" }, data.missions.map(m => h("div", { class: `mission ${m.done ? "done" : ""}` },
         h("div", { class: "row" }, h("strong", {}, m.title), h("span", { class: "spacer" }), m.done ? badge({ x: { cls: "b-ok" } }, "x", "Behaald") : h("span", { class: "num faint" }, `${Math.min(m.value, m.goal)}/${m.goal}`)),
@@ -127,7 +165,7 @@ export async function mount(root, ctx) {
       if (changed || firstLoad) { await loadDetail(); draw(); }
       drawTimeline();
       // Overdracht alleen tonen voor nieuwe, opgeslagen overdracht-events.
-      if (!firstLoad && office) for (const e of fresh.filter(x => x.type === "overdracht").reverse()) office.handoff(e.from_agent, e.to_agent);
+      if (!firstLoad) for (const e of fresh.filter(x => x.type === "overdracht").reverse()) { office?.handoff(e.from_agent, e.to_agent); o3?.handoff(e.from_agent, e.to_agent); }
       ctx.setFresh(`Status opgehaald om ${fmt.time(w.serverTime)} · ververst elke 5 s`);
     } catch (e) {
       stage.replaceChildren(errorBox(e, refresh));

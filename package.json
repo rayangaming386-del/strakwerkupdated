@@ -14,6 +14,7 @@
     "check": "node scripts/check.mjs",
     "lint": "node scripts/check.mjs",
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
+    "scout-worker": "node scripts/scout-worker.mjs",
     "render-worker": "node scripts/render-worker.mjs",
     "sync-site-data": "node scripts/sync-site-data.mjs",
     "demo:glow": "node scripts/demo-glow.mjs",

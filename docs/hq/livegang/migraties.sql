@@ -1,4 +1,4 @@
--- StrakWerk HQ: alle databasemigraties (001_hq_basis.sql, 002_hq_startgegevens.sql, 003_contentstudio.sql, 004_kantoor_zelfstandig.sql, 005_klanten_winnen.sql, 006_sales_motor.sql, 007_rechtsvorm.sql, 008_bestaande_klanten.sql).
+-- StrakWerk HQ: alle databasemigraties (001_hq_basis.sql, 002_hq_startgegevens.sql, 003_contentstudio.sql, 004_kantoor_zelfstandig.sql, 005_klanten_winnen.sql, 006_sales_motor.sql, 007_rechtsvorm.sql, 008_bestaande_klanten.sql, 009_team_rollen.sql).
 -- Plak dit volledige bestand in Supabase › SQL Editor en klik Run. Veilig om opnieuw te draaien:
 -- uitgevoerde migraties worden overgeslagen. Gemaakt door scripts/sql-bundle.mjs; niet met de hand aanpassen.
 create table if not exists public.hq_schema_migrations (name text primary key, applied_at timestamptz not null default now());
@@ -1234,6 +1234,25 @@ $hqmig$;
     raise notice 'Uitgevoerd: 008_bestaande_klanten.sql';
   else
     raise notice 'Al gedaan: 008_bestaande_klanten.sql';
+  end if;
+end $hqdo$;
+
+-- ── 009_team_rollen.sql ──
+do $hqdo$ begin
+  if not exists (select 1 from public.hq_schema_migrations where name = '009_team_rollen.sql') then
+    execute $hqmig$
+-- Care, Insights, Rank en Builder zijn aangesloten (api/_lib/klant/team.js). Omschrijvingen
+-- in lijn met wat ze echt doen. Builder bouwt zelf geen code.
+update hq.agents set mission='Loopt elke ochtend de opgeleverde sites na (online, reviewverzoek, onderhoud) en zet taken op Vandaag. Verstuurt zelf niets.' where key='care';
+update hq.agents set mission='Maakt elke maandag het weekrapport uit echte cijfers en benoemt onzekerheid bij weinig data.' where key='insights';
+update hq.agents set mission='Controleert elke maandag de vindbaarheid van strakwerkk.nl en de live klantsites. Geen bulkproductie van pagina''s.' where key='rank';
+update hq.agents set title='Bouwbriefing & Oplevercontrole', mission='Maakt na de intake de bouwbriefing met checklist en controleert de live site technisch vóór oplevering. Bouwt zelf geen code.' where key='builder';
+
+$hqmig$;
+    insert into public.hq_schema_migrations (name) values ('009_team_rollen.sql');
+    raise notice 'Uitgevoerd: 009_team_rollen.sql';
+  else
+    raise notice 'Al gedaan: 009_team_rollen.sql';
   end if;
 end $hqdo$;
 

@@ -67,7 +67,7 @@ async function postUsage(d, b) {
     from hq.ai_reservations where created_at >= $1 and created_at < $2 group by 1`, [b.period_start, b.period_end])).rows;
   return Object.fromEntries(r.map(x => [x.post, x]));
 }
-export const departmentOf = (agentKey) => ({ content: "marketing", scout: "scout", auditor: "auditor", sales: "sales", acquisitie: "sales", teamleider: "overig" })[agentKey] || "overig";
+export const departmentOf = (agentKey) => ({ content: "marketing", scout: "scout", auditor: "auditor", sales: "sales", acquisitie: "sales", care: "sales", teamleider: "overig" })[agentKey] || "overig";
 
 export class BudgetError extends Error {
   constructor(message, reason = "plafond") { super(message); this.reason = reason; this.retryable = false; this.budget = true; }

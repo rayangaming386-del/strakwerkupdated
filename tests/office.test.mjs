@@ -150,7 +150,9 @@ test("kantoor: 3 video's per week voor StrakWerk zelf, met nul klantprojecten", 
   assert.ok(Object.values(perWeek).every(n => n <= 3), JSON.stringify(perWeek));
   assert.ok(rows.every(x => x.project_id === null && x.kind === "merk"), "alles voor StrakWerk zelf, geen klantproject nodig");
   assert.equal(new Set(rows.map(x => x.slot_at.toISOString())).size, rows.length, "één video per publicatiemoment");
-  assert.deepEqual([...new Set(rows.map(x => x.topic_key))].sort(), ["configurator", "pakketten", "prijs"]);
+  assert.deepEqual([...new Set(rows.map(x => x.topic_key))].sort(), ["configurator", "pakketten", "prijs", "verhaal"]);
+  const stories = rows.filter(x => x.topic_key === "verhaal").length;
+  assert.ok(stories >= Math.floor(rows.length * 2 / 3) - 1, `verhaal-sketches zijn de hoofdmoot (${stories} van ${rows.length})`);
   // Voor de rest van de tests alleen de eerste video houden.
   await mods.db.q("delete from hq.content_pieces where id <> (select id from hq.content_pieces where topic_key='prijs' order by slot_at limit 1)");
   pieceId = (await mods.db.q("select id from hq.content_pieces")).rows[0].id;

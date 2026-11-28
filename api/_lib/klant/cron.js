@@ -9,6 +9,8 @@ import { weeklyProposals } from "./project.js";
 import { flushNotifications } from "./notify.js";
 import { dayListTick } from "./calls.js";
 import { amsParts, isoWeekKey } from "../content/studio.js";
+import { dispatchConfigured, dispatchScoutWorker } from "../content/dispatch.js";
+import { scoutExternal } from "../worker.js";
 
 async function once(key, hours) {
   const r = await one(`insert into hq.settings (key, value, updated_at) values ($1, '{}'::jsonb, now())
@@ -58,6 +60,25 @@ export async function klantCron(now = new Date()) {
       out.scout = n;
     }
   } catch (e) { out.scout = { fout: e.message }; }
+  // Scout-worker in GitHub Actions direct starten als er een ontdekronde wacht (hooguit eens per 10 min).
+  try {
+    if (dispatchConfigured() && await one("select 1 from hq.tasks where agent_key='scout' and kind='ontdekken' and status='in_wachtrij' and control is null and run_after<=now() limit 1") && await scoutExternal()) {
+      const ok = await one(`insert into hq.settings (key, value, updated_at) values ('scout_dispatch_at', '{}'::jsonb, now())
+        on conflict (key) do update set updated_at=now() where hq.settings.updated_at < now() - interval '10 minutes' returning key`);
+      if (ok) out.scout_dispatch = await dispatchScoutWorker();
+    }
+  } catch (e) { out.scout_dispatch = { fout: e.message }; }
+  // Care elke ochtend, Insights en Rank op maandag (gewone code, geen AI-kosten).
+  try {
+    const { hh: hour, wd } = amsParts(now);
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Amsterdam" }).format(now);
+    const team = [];
+    if (hour >= 8) team.push({ agent: "care", kind: "nazorg_ronde", title: "Nazorgronde opgeleverde sites", key: `care:${day}`, timeoutS: 25 });
+    if (wd === 1 && hour >= 8) team.push({ agent: "insights", kind: "weekrapport", title: "Weekrapport", key: `insights:${day}`, timeoutS: 25 }, { agent: "rank", kind: "seo_check", title: "Vindbaarheid strakwerkk.nl en klantsites", key: `rank:${day}`, timeoutS: 25 });
+    let n = 0;
+    for (const t of team) { const r = await tx((db) => enqueue(db, { agent: t.agent, kind: t.kind, title: t.title, input: {}, idempotencyKey: t.key, timeoutS: t.timeoutS })); if (!r.duplicate) n++; }
+    if (n) out.team = n;
+  } catch (e) { out.team = { fout: e.message }; }
   // Wekelijkse analyse (maandag): voorstellen voor conversie en vindbaarheid uit echte gegevens.
   if (amsParts(now).wd === 1 && await once("weekly_proposals_at", 24 * 6)) { try { out.voorstellen = await weeklyProposals(); } catch (e) { out.voorstellen = { fout: e.message }; } }
   return out;
