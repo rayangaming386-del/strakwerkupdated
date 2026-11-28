@@ -13,6 +13,7 @@ import { runPreviewTask } from "../klant/preview.js";
 import { runBriefingTask } from "../klant/calls.js";
 import { missingIg } from "../content/instagram.js";
 import { mailConfigured, mailRoute, missingMail } from "../klant/mail.js";
+import { careX, insightsX, rankX, builderX } from "../klant/team.js";
 
 // "video" heeft hier bewust geen uitvoerder: renders draaien in de render-worker
 // (scripts/render-worker.mjs) met ffmpeg en Chromium, niet in een Vercel-functie.
@@ -20,7 +21,7 @@ import { mailConfigured, mailRoute, missingMail } from "../klant/mail.js";
 const scoutX = { run: (a) => (a.task.kind === "ontdekken" ? runDiscover(a) : a.task.kind === "websitestatus" ? runCheckLead(a) : scout.run(a)) };
 const auditorX = { run: (a) => (a.task.kind === "verkoopkans" ? runSalesCheck(a) : auditor.run(a)) };
 const salesX = { run: (a) => (a.task.kind === "voorbeeldsite" ? runPreviewTask(a) : a.task.kind === "belcoach" ? runBriefingTask(a) : sales.run(a)) };
-export const EXECUTORS = { scout: scoutX, auditor: auditorX, sales: salesX, content, publisher, acquisitie };
+export const EXECUTORS = { scout: scoutX, auditor: auditorX, sales: salesX, content, publisher, acquisitie, care: careX, insights: insightsX, rank: rankX, builder: builderX };
 
 export const TOOLS = {
   scout:   ["OpenStreetMap (Overpass API, open data)", "web.get (alleen publieke homepage + robots.txt)", "crm.lezen (lead)"],
@@ -30,6 +31,10 @@ export const TOOLS = {
   video:   ["Chromium (scènes tekenen)", "ffmpeg (montage)", "opslag (Supabase Storage of lokaal)"],
   acquisitie: ["contactregels (toestemming, afmeldingen, frequentie)", "e-mail vanaf het StrakWerk-adres via de Gmail API (alleen als jij de route activeert)"],
   publisher: ["Instagram API (officieel, professioneel account)", "opslag (tijdelijke link voor Instagram)"],
+  care:     ["projecten en berichten (lezen)", "web.get (live klantsites: bereikbaar?)", "taken op Vandaag (aanmaken)"],
+  insights: ["bezoekers, aanvragen, offertes, betalingen en AI-kosten (lezen)"],
+  rank:     ["web.get (homepage, robots.txt, sitemap, steekproef pagina's)"],
+  builder:  ["project, offerte en intake (lezen)", "web.get (live site: technische controle)"],
 };
 
 export function connection(key) {
@@ -65,6 +70,14 @@ export function connection(key) {
       return { connected: true, partial: !ok, missing: missingMail(),
         note: ok ? `Verstuurt alleen toegestane berichten (${mailRoute() === "gmail_api" ? "Gmail API" : "SMTP"}) als jij de e-mailroute live zet; anders proefstand.` : "Zonder mailkoppeling: berichten klaarzetten met kopieerknop (proefstand). Contactregels gelden altijd." };
     }
+    case "care":
+      return { connected: true, missing: [], note: "Loopt elke ochtend de opgeleverde sites na: online?, reviewverzoek verstuurd?, tijd voor onderhoud? Zet taken op Vandaag. Verstuurt zelf niets." };
+    case "insights":
+      return { connected: true, missing: [], note: "Maakt elke maandag het weekrapport uit echte cijfers: bezoekers, aanvragen, offertes, betaald en AI-kosten per betalende klant." };
+    case "rank":
+      return { connected: true, missing: [], note: "Controleert elke maandag de vindbaarheid van strakwerkk.nl en de live klantsites (titel, omschrijving, sitemap, robots.txt, werkende pagina's)." };
+    case "builder":
+      return { connected: true, partial: true, missing: [], note: "Maakt na de intake de bouwbriefing met checklist en doet de technische oplevercontrole. Bouwt zelf geen code: dat doe jij met Claude Code." };
     case "teamleider": case "groei":
       return { connected: true, partial: !llm, missing: [], note: "Ochtendoverleg en acties uit gewone code; hooguit één AI-samenvatting met bevestigd tegoed." };
     default:

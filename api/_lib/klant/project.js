@@ -89,6 +89,7 @@ export async function saveIntake(token, body) {
       await db.query("update hq.projects set intake_complete_at=now(), briefing=$2, briefing_at=now(), status=case when status in ('akkoord','intake') then 'in_aanbouw' else status end where id=$1", [p.id, briefing]);
       await db.query("update hq.outreach set status='geannuleerd', cancel_reason='Intake compleet', updated_at=now() where project_id=$1 and kind='intake_herinnering' and status in ('concept','gepland','klaar_handmatig')", [p.id]);
       await db.query("insert into hq.interactions (lead_id, direction, channel, kind, body, is_test, created_label) values ($1,'in','systeem','notitie',$2,$3,'klant (intake-link)')", [p.lead_id, "Intake compleet: bouwbriefing klaar", p.is_test]);
+      await enqueue(db, { agent: "builder", kind: "bouwbriefing", title: `Bouwbriefing ${p.name}`, input: { project_id: p.id }, leadId: p.lead_id, idempotencyKey: `bouwbriefing:${p.id}`, timeoutS: 25 });
     }
     return { ...c, briefing_ready: Boolean(briefing || p.briefing_at) };
   });
@@ -178,6 +179,7 @@ export async function deliveryCandidate(projectId, url, auth) {
     const p = (await db.query("select * from hq.projects where id=$1 for update", [projectId])).rows[0];
     if (!p) throw new HttpError(404, "niet_gevonden", "Project niet gevonden.");
     const t = await enqueue(db, { agent: "auditor", kind: "verkoopkans", title: `Oplevercontrole ${p.name}`, input: { url: u, project_id: projectId, oplevering: true }, leadId: null, createdBy: auth?.userId || null, idempotencyKey: `oplevering:${projectId}:${hashToken(u).slice(0, 12)}` });
+    await enqueue(db, { agent: "builder", kind: "oplevercontrole", title: `Technische controle ${p.name}`, input: { url: u, project_id: projectId }, leadId: null, createdBy: auth?.userId || null, idempotencyKey: `techcontrole:${projectId}:${hashToken(u).slice(0, 12)}`, timeoutS: 25 });
     await db.query("update hq.projects set status='websitecontrole', live_url=coalesce(live_url,$2), check_task_id=$3, updated_at=now() where id=$1", [projectId, u, t.id]);
     await db.query("insert into hq.project_history (project_id, actor, actor_label, from_status, to_status, note) values ($1,$2,$3,$4,'websitecontrole',$5)", [projectId, auth?.userId || null, auth?.email || "systeem", p.status, `Opleverkandidaat ${u}: Auditor ingepland`]);
     return { task_id: t.id, duplicate: t.duplicate || false };
