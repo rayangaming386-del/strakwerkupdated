@@ -509,3 +509,31 @@ test("Care, Insights, Rank en Builder doen echt werk met echte gegevens", async 
   assert.ok(!oc.result.issues.some(i => /bel-, WhatsApp/.test(i.punt)), "belknop staat erop");
   assert.ok(await one("select 1 from hq.project_history where project_id=$1 and actor_label='agent:builder' and note like 'Technische controle%'", [pr.id]));
 });
+
+test("Scout: reserve via Nominatim als geen Overpass-server antwoordt", async () => {
+  const down = http.createServer((rq, rs) => { rs.writeHead(521); rs.end(); });
+  await new Promise(r => down.listen(0, "127.0.0.1", r));
+  const seen = [];
+  const nom = http.createServer((rq, rs) => {
+    const u = new URL(rq.url, "http://x"); seen.push(u.searchParams.get("q"));
+    rs.writeHead(200, { "content-type": "application/json" });
+    rs.end(JSON.stringify(u.searchParams.get("q").startsWith("hairdresser") ? [
+      { osm_type: "node", osm_id: 9001, category: "shop", type: "hairdresser", name: "Kapsalon Reserve", extratags: { website: "https://kapsalon-reserve.nl", phone: "+31 79 123 4567", opening_hours: "Mo-Fr 09:00-18:00" }, address: { road: "Dorpsstraat", house_number: "1", postcode: "2712 AA", city: "Zoetermeer" } },
+      { osm_type: "node", osm_id: 9002, category: "amenity", type: "cafe", name: "Geen kapper" },
+    ] : []));
+  });
+  await new Promise(r => nom.listen(0, "127.0.0.1", r));
+  const good = process.env.OVERPASS_URL;
+  process.env.OVERPASS_URL = `http://127.0.0.1:${down.address().port}/api/interpreter`;
+  process.env.NOMINATIM_URL = `http://127.0.0.1:${nom.address().port}`;
+  try {
+    const d = await import("../api/_lib/klant/discover.js");
+    const r = await d.discover({ segment: "salons", city: "Zoetermeer", limit: 5, isTest: true, inline: false });
+    assert.equal(r.via, "Nominatim");
+    assert.deepEqual(seen, ["hairdresser in Zoetermeer", "beauty salon in Zoetermeer"]);
+    assert.equal(r.new.length, 1, "alleen de echte kapper, niet het café");
+    const l = await one("select * from hq.leads where osm_id='node/9001'");
+    assert.equal(l.website, "https://kapsalon-reserve.nl"); assert.match(l.address, /Dorpsstraat 1, 2712 AA Zoetermeer/);
+    assert.match(l.source_detail.bron, /Nominatim/);
+  } finally { process.env.OVERPASS_URL = good; delete process.env.NOMINATIM_URL; down.close(); nom.close(); }
+});
