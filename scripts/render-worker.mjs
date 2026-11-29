@@ -43,7 +43,7 @@ export async function processOne({ workerId, log = console.log } = {}) {
       const f = path.join(root, p);
       try { await access(f); return f; } catch { return null; }
     };
-    const res = await renderVideo({
+    const res = render.script?.sketch ? await renderSketchJob(render.script.sketch, tmp, async (m) => { log(`  ${m}`); await event(getPool(), task.id, "stap", { toAgent: "video", message: m }); }) : await renderVideo({
       script: render.script, root, resolveAsset, outDir: tmp,
       onStep: async (m) => { log(`  ${m}`); await event(getPool(), task.id, "stap", { toAgent: "video", message: m }); },
     });
@@ -81,6 +81,23 @@ export async function processOne({ workerId, log = console.log } = {}) {
     await rm(tmp, { recursive: true, force: true }).catch(() => {});
   }
   return { processed: true, ok: Boolean(out) };
+}
+
+/** Geanimeerde sketch: video, cover (beeld na 1 s) en ondertitels uit de tekstregels. */
+async function renderSketchJob(sketch, outDir, onStep) {
+  const { renderSketch } = await import("./render/sketch/render.mjs");
+  const { writeFile } = await import("node:fs/promises");
+  const { spawnSync } = await import("node:child_process");
+  const r = await renderSketch(structuredClone(sketch), { outDir, onStep });
+  const cover = path.join(outDir, "cover.jpg");
+  spawnSync(process.env.HQ_FFMPEG || "ffmpeg", ["-y", "-loglevel", "error", "-ss", "1", "-i", r.video, "-frames:v", "1", "-q:v", "3", cover]);
+  // Ondertitels: per shot de tekst die in beeld staat.
+  const ts = (x) => { const ms = Math.round(x * 1000); return `${String(Math.floor(ms / 3600000)).padStart(2, "0")}:${String(Math.floor(ms / 60000) % 60).padStart(2, "0")}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")},${String(ms % 1000).padStart(3, "0")}`; };
+  let t = 0, n = 0; const srt = [];
+  for (const s of r.shots) { const txt = s.captions?.map(c => c.text).join(" ") || ""; if (txt) srt.push(`${++n}\n${ts(t)} --> ${ts(t + s.dur)}\n${txt}\n`); t += s.dur; }
+  const subtitles = path.join(outDir, "subtitles.srt");
+  await writeFile(subtitles, srt.join("\n"));
+  return { video: r.video, cover, subtitles, duration_s: r.duration_s, width: 1080, height: 1920, bytes: r.bytes };
 }
 
 export async function runRenderWorker({ watch = false, maxJobs = 20, log = console.log } = {}) {

@@ -48,6 +48,25 @@ jobs:
           npm ci --no-audit --no-fund
           sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
           npx playwright-core install --with-deps chromium
+      - name: Stemmen bewaren tussen runs
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+        uses: actions/cache@v4
+        with:
+          path: .voices
+          key: piper-voices-nl-v1
+      - name: Nederlandse AI-stem (Piper, open source)
+        if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
+        run: |
+          python3 -m pip install --quiet --user piper-tts==1.8.0
+          mkdir -p .voices
+          for v in nl/nl_NL/mls/medium/nl_NL-mls-medium nl/nl_BE/nathalie/medium/nl_BE-nathalie-medium nl/nl_NL/ronnie/medium/nl_NL-ronnie-medium; do
+            n=$(basename "$v")
+            for e in onnx onnx.json; do
+              [ -s ".voices/$n.$e" ] || curl -fsSL -o ".voices/$n.$e" "https://huggingface.co/rhasspy/piper-voices/resolve/main/$v.$e"
+            done
+          done
+          echo "HQ_PIPER=$HOME/.local/bin/piper" >> "$GITHUB_ENV"
+          echo "HQ_PIPER_VOICES=$PWD/.voices" >> "$GITHUB_ENV"
       - name: Renders uitvoeren
         if: steps.cfg.outputs.ok == 'true' && steps.work.outputs.go == 'true'
         run: npm run render-worker

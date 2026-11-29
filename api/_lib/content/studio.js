@@ -291,7 +291,7 @@ export async function pieceRow(db, id) {
   if (!p) throw new HttpError(404, "niet_gevonden", "Contentstuk niet gevonden.");
   return p;
 }
-export const scriptHash = (script) => stableHash({ scenes: script?.scenes || [] });
+export const scriptHash = (script) => stableHash(script?.sketch ? { scenes: script.scenes || [], sketch: script.sketch } : { scenes: script?.scenes || [] });
 
 export async function chooseAngle(id, index, auth) {
   assertUuid(id);
@@ -305,7 +305,7 @@ export async function chooseAngle(id, index, auth) {
 
 export async function applyAngle(db, p, index, actor) {
   const a = p.angles[index];
-  const script = { angle: a.key, name: a.name, opening: a.opening, cta: a.cta, scenes: a.scenes, captions: a.captions, cover_footer: `${p.project_name}` };
+  const script = { angle: a.key, name: a.name, opening: a.opening, cta: a.cta, scenes: a.scenes, captions: a.captions, cover_footer: `${p.project_name}`, ...(a.sketch ? { sketch: a.sketch } : {}) };
   await db.query("update hq.content_pieces set angle_index=$2, script=$3, script_original=$3, script_version=script_version+1, status='concept', updated_at=now() where id=$1", [p.id, index, script]);
   const r = await enqueueRender(db, { ...p, script }, actor);
   await audit(db, { actor: actor?.userId || null, label: actor?.email || "systeem", action: "content.hoek_gekozen", entity: "piece", entityId: p.id, details: { hoek: a.key } });
@@ -357,6 +357,7 @@ export async function editScene(id, sceneId, body, auth) {
   return tx(async (db) => {
     const p = await pieceRow(db, id);
     if (!p.script) throw new HttpError(409, "geen_script", "Kies eerst een hoek.");
+    if (p.script.sketch) throw new HttpError(409, "sketch", "Een geanimeerde sketch pas je niet per scène aan. Kies een andere hoek of laat het kantoor een nieuwe maken.");
     const idx = p.script.scenes.findIndex(s => s.id === sceneId);
     if (idx < 0) throw new HttpError(404, "niet_gevonden", "Scène niet gevonden.");
     const assets = (await db.query("select path from hq.project_assets where (project_id is not distinct from $1 or project_id is null) and social_ok", [p.project_id])).rows.map(r => r.path);

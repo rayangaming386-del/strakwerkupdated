@@ -153,7 +153,7 @@ export async function renderSketch(script, { outDir, onStep = async () => {}, ff
   args.push("-filter_complex", [...parts, mix, vf].join(";"), "-map", "[vout]", "-map", "[aout]", "-t", String(total),
     "-c:v", "libx264", "-preset", "medium", "-crf", "19", "-pix_fmt", "yuv420p", "-r", String(FPS), "-c:a", "aac", "-b:a", "160k", "-movflags", "+faststart", video);
   await run(ffmpeg, args);
-  return { video, duration_s: Math.round(total * 100) / 100, bytes: (await stat(video)).size };
+  return { video, duration_s: Math.round(total * 100) / 100, bytes: (await stat(video)).size, shots: script.shots };
 }
 
 if (process.argv[1] && import.meta.url === `file://${process.argv[1]}`) {

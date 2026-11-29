@@ -4,7 +4,8 @@
 // echte projectinformatie). Met ANTHROPIC_API_KEY mag Claude de teksten schrijven; die gaan
 // door dezelfde harde controle en vallen bij twijfel terug op de sjablonen.
 import { structured, llmConfigured } from "../agents/llm.js";
-import { storyLibrary, pickStories, STORY_SCHEMA, STORY_SYSTEM } from "./stories.js";
+import { storyLibrary, pickStories } from "./stories.js";
+import { buildSketch, sketchScenes, sketchLibrary, SKETCH_SCHEMA, SKETCH_SYSTEM } from "./sketches.js";
 
 export const AUDIENCES = {
   saloneigenaren: { label: "Saloneigenaren", one: "Saloneigenaar", place: "salon", keyword: "SALON", pain: "plan jij nog alles via DM?", tags: ["salon", "beautysalon", "saloneigenaar"] },
@@ -185,7 +186,7 @@ export async function planAngles(f, { ctx } = {}) {
   const problems = check(base);
   if (problems.length) throw Object.assign(new Error(`Sjabloon afgekeurd door controle: ${[...new Set(problems)].join(", ")}`), { retryable: false });
   if (!llmConfigured() || !ctx) return { angles: base, methode: f.topic?.key === "verhaal" ? "sketches uit de bibliotheek (AI staat uit)" : "voorbeelddata (AI staat uit)" };
-  if (f.topic?.key === "verhaal") return newStoryAngles(f, base, { ctx, check });
+  if (f.topic?.key === "verhaal") return newSketchAngles(f, base, { ctx });
   try {
     await ctx.step("Teksten schrijven (Claude)");
     const r = await ctx.llm(structured({
@@ -209,6 +210,50 @@ export async function planAngles(f, { ctx } = {}) {
   } catch (e) {
     if (e.budget || e.retryable === false || /Kostenlimiet|Stappenlimiet/.test(e.message)) throw e;
     return { angles: base, methode: `sjabloon (Claude niet beschikbaar: ${String(e.message).slice(0, 80)})` };
+  }
+}
+
+/** Hoek (angle) van een sketchscript: de sketch zelf plus een scènelijst voor het scherm. */
+export function sketchAngle(f, raw, { key, why, captions = null }) {
+  const { sketch, problems, est_s } = buildSketch(raw, { priceFrom: f.price_from_eur, site: f.site, allowedPrices: f.allowed_prices || [f.price_from_eur] });
+  if (problems.length) return { problems };
+  const opening = (sketch.shots[0].captions[0]?.text || raw.title || "").replace(/\*\*/g, "");
+  const base = brandCaptions(f, opening, "(Een geanimeerde sketch van StrakWerk. Verzonnen, maar herkenbaar.)");
+  return { key, name: sketch.title, why: `${why} Geschat ${est_s} s.`, sketch, scenes: sketchScenes(sketch), opening, cta: "Bereken jouw website op strakwerkk.nl",
+    assets_used: [], captions: captions ? { ...base, instagram: captions.instagram || base.instagram, tiktok: captions.tiktok || base.tiktok } : base };
+}
+
+/** Drie sketches uit de bibliotheek (wisselt per dag). */
+function librarySketchAngles(f) {
+  const lib = sketchLibrary(), seed = f.story_seed || 0;
+  const out = [];
+  for (let j = 0; j < lib.length && out.length < 3; j++) {
+    const raw = lib[(seed + j) % lib.length];
+    const a = sketchAngle(f, raw, { key: `sketch_${j}`, why: "Geanimeerde sketch uit de bibliotheek." });
+    if (!a.problems) out.push(a);
+  }
+  if (!out.length) throw Object.assign(new Error("Geen geldige sketch in de bibliotheek."), { retryable: false });
+  return out;
+}
+
+/** Eén gloednieuwe sketch van Claude (beste model) + bibliotheek als reserve. */
+async function newSketchAngles(f, base, { ctx }) {
+  try {
+    await ctx.step("Nieuwe sketch schrijven (Claude)");
+    const r = await ctx.llm(structured({
+      tier: "overtuigen", post: "marketing", maxTokens: 2200, signal: ctx.signal, system: SKETCH_SYSTEM,
+      instruction: `Schrijf één nieuwe, originele sketch voor de doelgroep "${f.audience.label}". Niet dezelfde grap als de voorbeelden. De goedkoopste website kost €${f.price_from_eur}.`,
+      untrusted: { pakketten: f.packages.map(p => ({ naam: p.name, prijs_eur: p.price_eur, wat: p.pitch })), voorbeelden: sketchLibrary().map(x => ({ title: x.title, shots: x.shots })) },
+      schema: SKETCH_SCHEMA,
+    }));
+    const a = sketchAngle(f, r.data, { key: "sketch_nieuw", why: `Nieuw geschreven door Claude. ${String(r.data.why || "").slice(0, 200)}`, captions: { instagram: String(r.data.instagram || "").slice(0, 900), tiktok: String(r.data.tiktok || "").slice(0, 300) } });
+    if (a.problems) return { angles: base, methode: `sketches uit de bibliotheek (nieuwe sketch afgekeurd: ${a.problems.slice(0, 3).join(", ")})` };
+    const cap = [a.captions.instagram, a.captions.tiktok].flatMap(t => contentGuard(t, { allowedPrices: f.allowed_prices || [f.price_from_eur] }));
+    if (cap.length) a.captions = { ...a.captions, instagram: base[0].captions.instagram, tiktok: base[0].captions.tiktok };
+    return { angles: [a, ...base.slice(0, 2)], methode: "Claude (nieuwe sketch) + bibliotheek" };
+  } catch (e) {
+    if (e.budget || /Kostenlimiet|Stappenlimiet/.test(e.message)) throw e;
+    return { angles: base, methode: `sketches uit de bibliotheek (Claude niet beschikbaar: ${String(e.message).slice(0, 80)})` };
   }
 }
 
@@ -323,9 +368,10 @@ export function brandAngles(f) {
       { key: "starter", name: "Starter uitgelicht", why: "Voor ondernemers die klein willen beginnen.",
         scenes: [hook(`Starter: **€${f.packages[0].price_eur}**`, f.packages[0].pitch), prices(), screen("Breid uit wanneer je wilt", "opties"), total(), cta()] },
     ],
-    verhaal: f.topic.key === "verhaal" ? pickStories(storyLibrary(f, { prices, cta, screen, total }), f.story_seed || 0) : null,
+    verhaal: f.topic.key === "verhaal" ? librarySketchAngles(f) : null,
   }[f.topic.key];
   if (!T) throw Object.assign(new Error("Onbekend onderwerp."), { retryable: false });
+  if (f.topic.key === "verhaal") return T;
   return T.map(a => {
     a.scenes.forEach(s => { if (!s.sub) delete s.sub; });
     fixDurations(a.scenes);
