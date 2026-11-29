@@ -107,16 +107,18 @@ export async function mount(root, ctx) {
     const f = { meeting_time: h("input", { type: "time", value: s.kantoor.meeting_time || "08:30" }), fu_max: h("input", { type: "number", min: 0, max: 2, value: sf.max ?? 2 }), fu_days: h("input", { value: (sf.days || [3, 7]).join(",") }),
       cap_max: h("input", { type: "number", min: 1, value: cap.max_projects ?? 3 }), cap_days: h("input", { type: "number", min: 1, value: cap.days_per_project ?? 14 }),
       from: h("input", { type: "time", value: av.from || "09:00" }), to: h("input", { type: "time", value: av.to || "17:00" }), quiet_from: h("input", { type: "time", value: av.quiet_from || "21:00" }), quiet_to: h("input", { type: "time", value: av.quiet_to || "08:00" }),
+      days: [1, 2, 3, 4, 5, 6, 7].map(d => h("input", { type: "checkbox", value: String(d), checked: (av.weekdays || [1, 2, 3, 4, 5]).includes(d), "aria-label": ["ma", "di", "wo", "do", "vr", "za", "zo"][d - 1] })),
       scout_on: h("input", { type: "checkbox", checked: Boolean(s.scout.enabled) }), scout_n: h("input", { type: "number", min: 0, max: 100, value: s.scout.per_week || 0 }) };
     const save = async (e) => { e.preventDefault(); try {
       await api("kantoor/instellingen/kantoor", { method: "PUT", body: { meeting_time: f.meeting_time.value } });
       await api("kantoor/instellingen/sales", { method: "PUT", body: { followup: { max: Number(f.fu_max.value), days: f.fu_days.value.split(",").map(Number) }, capacity: { max_projects: Number(f.cap_max.value), days_per_project: Number(f.cap_days.value) } } });
-      await api("kantoor/instellingen/availability", { method: "PUT", body: { from: f.from.value, to: f.to.value, quiet_from: f.quiet_from.value, quiet_to: f.quiet_to.value } });
+      await api("kantoor/instellingen/availability", { method: "PUT", body: { weekdays: f.days.filter(x => x.checked).map(x => Number(x.value)), from: f.from.value, to: f.to.value, quiet_from: f.quiet_from.value, quiet_to: f.quiet_to.value } });
       await api("kantoor/instellingen/scout", { method: "PUT", body: { enabled: f.scout_on.checked, per_week: Number(f.scout_n.value) } });
       toast("Opgeslagen."); refresh(); } catch (err) { toast(err.message, "bad"); } };
     return card("Instellingen", h("form", { class: "fgrid", onsubmit: save },
       field("Ochtendoverleg (NL-tijd)", f.meeting_time), field("Max. opvolgingen offerte", f.fu_max, { help: "Alleen bij getoonde interesse; stopt bij elke reactie." }), field("Na hoeveel dagen", f.fu_days, { help: "bv. 3,7" }),
       field("Projecten tegelijk", f.cap_max), field("Dagen per project", f.cap_days),
+      field("Werkdagen kantoor", h("div", { class: "row", style: { flexWrap: "wrap", gap: "10px" } }, f.days.map((x, i) => h("label", { class: "check" }, x, ["ma", "di", "wo", "do", "vr", "za", "zo"][i]))), { help: "Op deze dagen maakt HQ de bel- en bezoeklijst, belcoach en voorbeeldsites." }),
       field("Beschikbaar vanaf", f.from), field("Beschikbaar tot", f.to), field("Geen meldingen vanaf", f.quiet_from), field("Geen meldingen tot", f.quiet_to),
       field("Wekelijkse Scout-ronde", f.scout_on), field("Bedrijven per week", f.scout_n),
       ctx.can("settings.write") ? h("div", { class: "full" }, h("button", { class: "btn btn-gold btn-sm", type: "submit" }, "Opslaan")) : null),
