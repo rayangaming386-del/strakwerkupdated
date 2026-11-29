@@ -299,3 +299,17 @@ label.row > input{width:auto; flex:none}
 .outcome .chips{flex-wrap:wrap; overflow:visible}
 .check{display:inline-flex; gap:8px; align-items:center; font-size:.9rem; cursor:pointer}
 .check input{width:18px; height:18px; accent-color:var(--gold); margin:0}
+
+/* 3D-kantoor (hq/assets/views/office3d.js) */
+.office3d{position:relative; height:clamp(440px, 64vh, 660px); background:#070708; overflow:hidden}
+.office3d canvas{display:block; touch-action:none; cursor:grab}
+.office3d canvas:active{cursor:grabbing}
+.o3-load{padding:24px}
+.o3-hint{font-size:.78rem; margin:8px 6px 2px}
+@media (max-width: 700px){ .office3d{height:72vh} }
+
+/* Plattegrond in HQ: geen groen (huisstijl). CSS gaat vóór de kleurattributen van de SVG. */
+.office [fill="#3FB6A8"]{fill:#9DAED0} .office [stroke="#3FB6A8"]{stroke:#9DAED0}
+.office [fill="#56C2D6"]{fill:#A9C3D6} .office [fill="#5B8DEF"]{fill:#7F9CC4} .office [stroke="#5B8DEF"]{stroke:#7F9CC4}
+.office [fill="#2F5D4A"]{fill:#5A4630} .office [fill="#3A7059"]{fill:#8A6A45}
+.office .st-beschikbaar .tag-dot, .office .st-afgerond .tag-dot{fill:#A9C3D6}

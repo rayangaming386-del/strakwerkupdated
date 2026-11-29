@@ -20,6 +20,7 @@ export const overpassServers = () => {
   return list.length ? list : DEFAULT_OVERPASS;
 };
 export const OSM_SOURCE = "OpenStreetMap (Overpass API) · © OpenStreetMap-bijdragers, ODbL";
+const sourceOf = (via) => via === "Nominatim" ? "OpenStreetMap (Nominatim) · © OpenStreetMap-bijdragers, ODbL" : OSM_SOURCE;
 
 export function overpassQuery(tags, city, limit = 40) {
   const sel = tags.map(t => Object.entries(t).map(([k, v]) => `["${k}"="${v}"]`).join("")).flatMap(f => [`node(area.a)${f};`, `way(area.a)${f};`]).join("");
@@ -47,6 +48,65 @@ export async function overpass(query, { budgetMs = 60_000 } = {}) {
   }
   // Alle servers mislukt: tijdelijk probleem, later opnieuw (nooit "geen bedrijven" verzinnen).
   throw Object.assign(new Error(`${busy ? "OpenStreetMap is druk" : "OpenStreetMap niet bereikbaar"} (${fails.join("; ") || "geen tijd meer"}). Later opnieuw.`), { retryable: true });
+}
+
+// Reserve: Nominatim (zoekdienst van OpenStreetMap, dezelfde open data) als geen enkele
+// Overpass-server antwoordt; die is vanuit Cloudflare vaak wel bereikbaar. Gebruiksregels:
+// hooguit 1 verzoek per seconde, herkenbare user-agent, geen massaal gebruik (enkele rondes per week).
+const NOMINATIM = () => (process.env.NOMINATIM_URL || "https://nominatim.openstreetmap.org").trim().replace(/\/$/, "");
+const PHRASE = { hairdresser: "hairdresser", beauty: "beauty salon", car_repair: "car repair", car: "car dealer", tyres: "tyre shop",
+  electrician: "electrician", plumber: "plumber", painter: "painter", carpenter: "carpenter" };
+const wait = (ms) => new Promise(r => setTimeout(r, ms));
+
+/** Zoekt per OSM-tag via Nominatim en geeft elementen in dezelfde vorm als Overpass. */
+export async function nominatimSearch(tags, city, limit = 40, { budgetMs = 18_000 } = {}) {
+  const deadline = Date.now() + budgetMs;
+  const out = new Map();
+  let reached = false;
+  const fails = [];
+  for (const [i, t] of tags.entries()) {
+    const [key, value] = Object.entries(t)[0] || [];
+    if (!key) continue;
+    if (Date.now() > deadline - 3000) break;
+    if (i > 0) await wait(1100); // gebruiksregel: max. 1 verzoek per seconde
+    const u = new URL(`${NOMINATIM()}/search`);
+    u.search = new URLSearchParams({ q: `${PHRASE[value] || value.replace(/_/g, " ")} in ${city}`, format: "jsonv2", extratags: "1", addressdetails: "1", namedetails: "0", countrycodes: "nl", limit: String(Math.min(limit, 40)) }).toString();
+    let res;
+    try { res = await fetch(u, { headers: { "user-agent": "StrakWerkHQ/1.0 (+https://www.strakwerkk.nl)", "accept-language": "nl" }, signal: AbortSignal.timeout(Math.min(10_000, Math.max(2000, deadline - Date.now()))) }); }
+    catch (e) { fails.push(`niet bereikbaar (${e.name})`); continue; }
+    if (!res.ok) { fails.push(`HTTP ${res.status}`); continue; }
+    reached = true;
+    let rows = [];
+    try { rows = await res.json(); } catch { continue; }
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (r.category !== key || r.type !== value || !r.osm_type || !r.osm_id) continue;
+      const a = r.address || {}, x = r.extratags || {};
+      const name = r.name || (r.display_name || "").split(",")[0];
+      const type = { N: "node", W: "way", R: "relation", node: "node", way: "way", relation: "relation" }[r.osm_type] || r.osm_type;
+      out.set(`${type}/${r.osm_id}`, { type, id: Number(r.osm_id), tags: {
+        ...x, name, [key]: value,
+        ...(a.road ? { "addr:street": a.road } : {}), ...(a.house_number ? { "addr:housenumber": a.house_number } : {}),
+        ...(a.postcode ? { "addr:postcode": a.postcode } : {}), "addr:city": a.city || a.town || a.village || a.municipality || city,
+      } });
+    }
+  }
+  if (!reached) throw Object.assign(new Error(`Nominatim niet bereikbaar (${fails.join("; ") || "geen tijd meer"}).`), { retryable: true });
+  return [...out.values()];
+}
+
+/** Bedrijven zoeken: eerst Overpass (alle servers), anders Nominatim. Geeft ook de gebruikte bron terug. */
+export async function findBusinesses(tags, city, limit, { budgetMs = 20_000 } = {}) {
+  const t0 = Date.now();
+  try {
+    return { elements: await overpass(overpassQuery(tags, city, limit), { budgetMs: Math.round(budgetMs * 0.45) }), via: "Overpass" };
+  } catch (e) {
+    if (e.retryable === false) throw e;
+    try {
+      return { elements: await nominatimSearch(tags, city, limit, { budgetMs: budgetMs - (Date.now() - t0) }), via: "Nominatim", overpass_error: e.message };
+    } catch (e2) {
+      throw Object.assign(new Error(`${e.message} Reserve: ${e2.message}`), { retryable: true });
+    }
+  }
 }
 
 const slug = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/&/g, "en").replace(/[^a-z0-9]+/g, "").slice(0, 40);
@@ -120,8 +180,9 @@ export function scoreLead({ segmentActive = true, websiteStatus: ws, concrete = 
 export async function discover({ segment, city, limit = 20, isTest = false, actorLabel = "agent:scout", inline = false }) {
   const seg = await one("select * from hq.segments where key=$1", [segment]);
   if (!seg) throw Object.assign(new Error("Onbekend segment."), { retryable: false });
-  const els = await overpass(overpassQuery(seg.osm_tags, city, limit * 2), { budgetMs: isWorkers ? 20_000 : 90_000 });
-  const out = { found: els.length, new: [], existing: [], skipped: [] };
+  const found = await findBusinesses(seg.osm_tags, city, limit * 2, { budgetMs: isWorkers ? 21_000 : 90_000 });
+  const els = found.elements;
+  const out = { found: els.length, via: found.via, new: [], existing: [], skipped: [] };
   for (const el of els.slice(0, limit * 2)) {
     if (out.new.length >= limit) break;
     const t = el.tags || {};
@@ -143,9 +204,9 @@ export async function discover({ segment, city, limit = 20, isTest = false, acto
       const r = (await db.query(`insert into hq.leads (company, company_key, website, domain, source, source_url, city, contact_email, contact_phone, status, segment, social_url, active_status, osm_id, notes, source_detail, is_test, priority_reason, address)
         values ($1,$2,$3,$4,'scout_osm',$5,$6,$7,$8,'nieuw',$9,$10,$11,$12,'',$13,$14,'Websitecontrole volgt',$15) on conflict do nothing returning *`,
         [name, companyKey(name), website, domain, `https://www.openstreetmap.org/${osmId}`, place, email, phone, segment, social, closed ? "gesloten" : (t.opening_hours ? "actief" : "onzeker"), osmId,
-         { bron: OSM_SOURCE, onderzocht_op: new Date().toISOString(), osm: { website: website || null, social: social || null, openingstijden: t.opening_hours || null } }, isTest, address])).rows[0];
+         { bron: sourceOf(found.via), onderzocht_op: new Date().toISOString(), osm: { website: website || null, social: social || null, openingstijden: t.opening_hours || null } }, isTest, address])).rows[0];
       if (r) {
-        await db.query("insert into hq.lead_history (lead_id, actor_label, to_status, note) values ($1,$2,'nieuw',$3)", [r.id, actorLabel, `Gevonden via ${OSM_SOURCE}`]);
+        await db.query("insert into hq.lead_history (lead_id, actor_label, to_status, note) values ($1,$2,'nieuw',$3)", [r.id, actorLabel, `Gevonden via ${sourceOf(found.via)}`]);
         if (!inline) await enqueue(db, { agent: "scout", kind: "websitestatus", title: `Websitecontrole ${name}`, input: {}, leadId: r.id, idempotencyKey: `websitestatus:${r.id}`, timeoutS: 25 });
       }
       return r;
